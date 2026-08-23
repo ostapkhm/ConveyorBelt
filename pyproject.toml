@@ -5,7 +5,8 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "pybullet",
-    "pybullet_planning",
+    "matplotlib>=3.11.1",
+    "mediapy>=1.2.7",
+    "mujoco>=3.12.0",
     "vassar-feetech-servo-sdk>=1.5.0",
 ]
