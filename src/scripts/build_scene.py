@@ -64,9 +64,8 @@ def build_scene_xml():
                         pos="{fmt(pos2)}" material="scene_green"/>
                 <geom name="basement" type="box" size="{fmt(BOX3_DIMS / 2)}"
                         pos="{fmt(pos3)}" material="scene_gray"/>
-                
-                <camera name="back" pos="0.5 0.8 0.5" mode="targetbody" target="conveyor"/>
             </body>
+            <camera name="back" pos="0.5 0.8 0.5" xyaxes="-0.9587 0.2845 0  -0.1401 -0.4722 0.8703"/>
         </worldbody>
     </mujoco>
     """
@@ -140,6 +139,7 @@ def main():
         pixels = renderer.render()
         plt.imshow(pixels)
         plt.show()
+
 
 if __name__ == "__main__":
     main()
