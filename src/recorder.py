@@ -25,7 +25,7 @@ class Recorder:
             self.renderer.update_scene(data, self.camera)
             self.frames.append(self.renderer.render())
 
-    def save(self, path):
+    def save(self, path, fps=None):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        imageio.mimwrite(path, self.frames, fps=self.fps)
+        imageio.mimwrite(path, self.frames, fps=fps or self.fps)
         print(f"saved {path}  ({len(self.frames)} frames)")

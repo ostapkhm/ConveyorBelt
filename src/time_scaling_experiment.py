@@ -25,6 +25,7 @@ def move_to(model, data, q_1, T, scaling_function, recorder=None, **kwargs):
     log_v, log_a = [], []
 
     dt = model.opt.timestep
+    print(dt)
 
     # get actuators configuration indexes
     jids = [model.actuator_trnid[a, 0] for a in range(model.nu)]
@@ -79,30 +80,24 @@ def move_to(model, data, q_1, T, scaling_function, recorder=None, **kwargs):
 
 def main():
     XML_COMPLETE_SCENE_PATH = Path("models/scene.xml")
-
-    # Check the output path
-    model = mujoco.MjModel.from_xml_path(str(XML_COMPLETE_SCENE_PATH))
-    data = mujoco.MjData(model)
-    mujoco.mj_forward(model, data)
-
-    for i in range(model.njnt):
-        print(i, model.joint(i).name, model.jnt_qposadr[i], model.jnt_range[i])
-
-    print("-" * 80)
-    for i in range(model.nu):
-        print(i, model.actuator(i).name)
-
-    T = 5
-    q_1 = np.array([0, 0, 0, 1.5, 2.3, 0])
     quintic = lambda u: u**3 * (10 - 15*u + 6*u**2)
     linear = lambda u: u
 
-    scaling_function = quintic
+    time_scaling_dict = {'linear': linear, 'quintic': quintic}
+    T = 1
+    q_1 = np.array([0, 0, 0, 1.5, 2.3, 0])
 
-    with Recorder(model, camera="back") as rec:
-        move_to(model, data, q_1, T, scaling_function, recorder=rec,
-                plot_path="profile_quintic.png")
-        rec.save("assets/quintic_motion.mp4")
+    for func_name, func in time_scaling_dict.items():
+        model = mujoco.MjModel.from_xml_path(str(XML_COMPLETE_SCENE_PATH))
+        data = mujoco.MjData(model)
+        mujoco.mj_forward(model, data)
+
+        with Recorder(model, camera="back", fps=360) as rec:
+            move_to(model, data, q_1, T, func, recorder=rec,
+                    plot_path=f"profile_{func_name}.png")
+            rec.save(f"assets/motion_{func_name}.mp4", fps=30)
+
+
 
 if __name__ == "__main__":
     main()
