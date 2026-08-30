@@ -1,3 +1,6 @@
+# sudo chmod 666 /dev/ttyACM0
+# sudo chmod 666 /dev/ttyACM1
+
 from vassar_feetech_servo_sdk import ServoController
 import time
 

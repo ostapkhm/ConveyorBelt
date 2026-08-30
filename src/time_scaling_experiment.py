@@ -2,18 +2,16 @@ import os
 from pathlib import Path
 import numpy as np
 import matplotlib.pyplot as plt
-import imageio.v2 as imageio
 
 os.environ.setdefault("MUJOCO_GL", "egl")
 import mujoco
-
 from recorder import Recorder
+from build_scene import build_model
  
 np.set_printoptions(precision=3, suppress=True, linewidth=100)
 
 
-
-def move_to(model, data, q_1, T, scaling_function, recorder=None, **kwargs):
+def move_to(model, data, q_1, T, scaling_function, recorder=None, hz=50, **kwargs):
     """Consider only new configuration, not new position as for now."""
     # TODO: add motion in task space
 
@@ -22,10 +20,9 @@ def move_to(model, data, q_1, T, scaling_function, recorder=None, **kwargs):
     plot_path = out_dir / Path(kwargs.get("plot_path", "profile.png"))
 
     os.makedirs(out_dir, exist_ok=True)
-    log_v, log_a = [], []
+    log_v, log_a, log_q, log_c = [], [], [], []
 
     dt = model.opt.timestep
-    print(dt)
 
     # get actuators configuration indexes
     jids = [model.actuator_trnid[a, 0] for a in range(model.nu)]
@@ -37,12 +34,20 @@ def move_to(model, data, q_1, T, scaling_function, recorder=None, **kwargs):
     q_1 = np.asarray(q_1, dtype=float)
 
     n_steps = int(T / dt) + 1
+    ctrl_every = int(round((1 / hz) / dt))
 
     # helper to avoid DRY
-    def step_and_log(s_t=None):
-        if s_t is not None:
-            data.ctrl[:] = q_0 * (1 - s_t) + q_1 * s_t
+    def step_and_log(step=None):
+        if step is not None:
+            k = step // ctrl_every
+            u0 = min(k * ctrl_every * dt / T, 1.0)
+            u1 = min((k + 1) * ctrl_every * dt / T, 1.0)
+            frac = (step % ctrl_every) / ctrl_every
+            u = u0 + (u1 - u0) * frac
+            data.ctrl[:] = q_0 + (q_1 - q_0) * scaling_function(u)
         mujoco.mj_step(model, data)
+        log_q.append(data.qpos[adr].copy())
+        log_c.append(data.ctrl.copy())
         log_v.append(data.qvel[dof].copy())
         log_a.append(data.qacc[dof].copy())
         if recorder is not None:
@@ -50,36 +55,46 @@ def move_to(model, data, q_1, T, scaling_function, recorder=None, **kwargs):
 
     # interpolation
     for step in range(n_steps):
-        u = min(step * dt / T, 1.0)
-        step_and_log(scaling_function(u))
+        step_and_log(step)
 
     # wait additional time to settle PD controller
     for _ in range(int(n_steps * 0.2) + 1):
         step_and_log()
 
     if profile:
+        pos_act = np.array(log_q)
+        pos_cmd = np.array(log_c)
         vel = np.array(log_v)
         acc = np.array(log_a)
         t = np.arange(len(vel)) * dt
 
         # select furthest moving joint
         j = int(np.argmax(np.abs(q_1 - q_0)))
+        err = pos_act[:, j] - pos_cmd[:, j]
+        i_T = int(T / dt)
 
         print(f"joint {model.actuator(j).name}  "
-            f"peak |vel| {np.max(np.abs(vel[:, j])):.3f} rad/s"
-            f"   peak |acc| {np.max(np.abs(acc[:, j])):.1f} rad/s^2")
+              f"peak |vel| {np.max(np.abs(vel[:, j])):.3f} rad/s"
+              f"   peak |acc| {np.max(np.abs(acc[:, j])):.1f} rad/s^2")
+        print(f"  err at t=T {err[i_T]:+.4f} rad   final err {err[-1]:+.4f} rad")
 
-        _, ax = plt.subplots(2, 1, figsize=(9, 6), sharex=True)
-        ax[0].plot(t, vel[:, j]); ax[0].set_ylabel("vel (rad/s)"); ax[0].grid(alpha=0.3)
-        ax[1].plot(t, acc[:, j]); ax[1].set_ylabel("acc (rad/s^2)")
-        ax[1].set_xlabel("sim time (s)"); ax[1].grid(alpha=0.3)
+        _, ax = plt.subplots(3, 1, figsize=(9, 8), sharex=True)
+        ax[0].plot(t, pos_cmd[:, j], "--", label="commanded")
+        ax[0].plot(t, pos_act[:, j], label="actual")
+        ax[0].set_ylabel("pos (rad)"); ax[0].legend()
+        ax[1].plot(t, vel[:, j]); ax[1].set_ylabel("vel (rad/s)")
+        ax[2].plot(t, acc[:, j]); ax[2].set_ylabel("acc (rad/s²)")
+        ax[2].set_xlabel("sim time (s)")
+        for a in ax:
+            a.axvline(T, ls=":", c="gray", lw=1)
+            a.grid(alpha=0.3)
         plt.tight_layout()
         plt.savefig(plot_path, dpi=130)
+        plt.close()
         print(f"saved {plot_path}")
 
 
 def main():
-    XML_COMPLETE_SCENE_PATH = Path("models/scene.xml")
     quintic = lambda u: u**3 * (10 - 15*u + 6*u**2)
     linear = lambda u: u
 
@@ -88,7 +103,15 @@ def main():
     q_1 = np.array([0, 0, 0, 1.5, 2.3, 0])
 
     for func_name, func in time_scaling_dict.items():
-        model = mujoco.MjModel.from_xml_path(str(XML_COMPLETE_SCENE_PATH))
+        model = build_model()
+        print("kp:", model.actuator_gainprm[:, 0])
+        print("kv:", -model.actuator_biasprm[:, 2])
+        print("armature:", model.dof_armature)
+        print("damping:", model.dof_damping)
+        print("frictionloss:", model.dof_frictionloss)
+
+        print(model.actuator_biasprm)
+
         data = mujoco.MjData(model)
         mujoco.mj_forward(model, data)
 
@@ -96,7 +119,6 @@ def main():
             move_to(model, data, q_1, T, func, recorder=rec,
                     plot_path=f"profile_{func_name}.png")
             rec.save(f"assets/motion_{func_name}.mp4", fps=30)
-
 
 
 if __name__ == "__main__":

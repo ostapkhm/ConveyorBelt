@@ -42,6 +42,7 @@ def build_scene_xml():
     pos1, pos2, pos3 = compute_layout()
     xml = f"""
     <mujoco model="conveyor_scene">
+        <compiler angle="radian"/>
         <asset>
             <texture name="scene_grid_tex" type="2d" builtin="checker"
                     rgb1=".1 .2 .3" rgb2=".2 .3 .4" width="300" height="300"/>
@@ -72,29 +73,31 @@ def build_scene_xml():
     return xml
 
 
-def attach_arm(conveyor_scene_path, arm_scene_path):
+def attach_arm(conveyor_scene, arm_scene):
     """Mount SO-101 arm onto basement."""
-
-    scene = mujoco.MjSpec.from_file(str(conveyor_scene_path))
-    arm = mujoco.MjSpec.from_file(str(arm_scene_path))
-
     pos, euler_deg = arm_mount_pose()
-    frame = scene.worldbody.add_frame(
+
+    print(euler_deg)
+    frame = conveyor_scene.worldbody.add_frame(
         name="arm_mount",
         pos=pos.tolist(),
         euler=np.deg2rad(euler_deg).tolist(),
     )
  
-    arm_root = arm.worldbody.bodies[0]
+    arm_root = arm_scene.worldbody.bodies[0]
  
     # add prefix so that added objects cannot collide with names already in the scene
     try:
         frame.attach_body(arm_root, prefix="arm_")
     except (AttributeError, TypeError):
-        scene.attach(arm, prefix="arm_", frame=frame)
-    
-    model = scene.compile()
-    return model, scene
+        conveyor_scene.attach(arm_scene, prefix="arm_", frame=frame)
+
+    return conveyor_scene.compile()
+
+def build_model():
+    scene = mujoco.MjSpec.from_string(build_scene_xml())
+    arm = mujoco.MjSpec.from_file("models/SO101/so101_new_calib.xml")
+    return attach_arm(scene, arm)
 
 
 def main():
