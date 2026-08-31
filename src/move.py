@@ -20,36 +20,57 @@ def as_array(target):
     return np.asarray(target, dtype=float)
 
 
-def move_to_real(robot, q_1, T, scaling_function, dt=0.02, settle=0.2):
+def move_to_real(robot, q_1, T, scaling_function,
+                 ctrl_hz=30.0, read_hz=500.0, settle=0.2):
     """Interpolate from the current pose to q_1 over T seconds.
+
+    Commanding and reading run on separate schedules. With ctrl_hz well below
+    read_hz, several samples land between consecutive setpoints, which is what
+    makes intra-refresh behaviour observable: at ctrl_hz == read_hz there is
+    exactly one sample per setpoint and any ripple is unresolvable.
+
+    Both loops use absolute deadlines rather than sleep(dt): each bus
+    round-trip takes real time, so a fixed sleep accumulates drift.
     """
     q_0 = read_q(robot)
     q_1 = as_array(q_1)
- 
-    n_steps = int(T / dt) + 1
-    n_settle = int(n_steps * settle) + 1
- 
+
+    ctrl_dt = 1.0 / ctrl_hz
+    read_dt = 1.0 / read_hz
+    n_reads = int(T * (1.0 + settle) * read_hz) + 1
+
     log_t, log_cmd, log_act = [], [], []
+
     t_start = time.perf_counter()
-    next_t = t_start
- 
-    for step in range(n_steps + n_settle):
-        u = min(step * dt / T, 1.0)
-        q = q_0 + (q_1 - q_0) * scaling_function(u)
- 
-        action_sent = robot.send_action({f"{j}.pos": v for j, v in zip(JOINTS, q)})
-        q_sent = as_array(action_sent)
+    next_ctrl = t_start
+    q = q_0.copy()
+    n_ctrl = 0
+
+    for step in range(n_reads):
+        now = time.perf_counter()
+        elapsed = now - t_start
+
+        # refresh the setpoint on its own schedule
+        if now >= next_ctrl:
+            u = min(elapsed / T, 1.0)
+            q = q_0 + (q_1 - q_0) * scaling_function(u)
+            sent = robot.send_action({f"{j}.pos": v for j, v in zip(JOINTS, q)})
+            q = as_array(sent)
+            next_ctrl += ctrl_dt
+            n_ctrl += 1
 
         log_t.append(time.perf_counter() - t_start)
-        log_cmd.append(q_sent)
+        log_cmd.append(q.copy())
         log_act.append(read_q(robot))
- 
-        next_t += dt
-        time.sleep(max(0.0, next_t - time.perf_counter()))
- 
+
+        time.sleep(max(0.0, t_start + (step + 1) * read_dt - time.perf_counter()))
+
     t = np.array(log_t)
-    print(f"  requested {1/dt:.0f} Hz, achieved {len(t)/t[-1]:.1f} Hz")
- 
+    achieved = len(t) / t[-1]
+    print(f"  ctrl {n_ctrl / t[-1]:.1f} Hz ({n_ctrl} setpoints), "
+          f"read {achieved:.0f} Hz (requested {read_hz:.0f}), "
+          f"{achieved / ctrl_hz:.1f} samples per setpoint")
+
     return t, np.array(log_cmd), np.array(log_act)
 
 
@@ -74,13 +95,28 @@ def profile(t, T, cmd, act, name, plot_path):
     i_T = np.argmin(np.abs(t - T))
     print(f"error at t={t[i_T]:.3f}: {err[i_T]:+.4f} rad")
 
+    vel_raw = np.gradient(pos_act, t)
+    acc_raw = np.gradient(vel_raw, t)
+
     _, ax = plt.subplots(3, 1, figsize=(9, 8), sharex=True)
-    ax[0].plot(t, pos_cmd, "--", label="commanded")
+
+    ax[0].plot(t, pos_cmd, "--", drawstyle="steps-post", label="commanded")
     ax[0].plot(t, pos_act, label="actual")
-    ax[0].set_ylabel(f"pos ({unit})"); ax[0].legend(); ax[0].grid(alpha=0.3)
-    ax[1].plot(t, vel); ax[1].set_ylabel(f"vel ({unit}/s)"); ax[1].grid(alpha=0.3)
-    ax[2].plot(t, acc); ax[2].set_ylabel(f"acc ({unit}/s²)")
-    ax[2].set_xlabel("wall time (s)"); ax[2].grid(alpha=0.3)
+    ax[0].set_ylabel(f"pos ({unit})")
+
+    ax[1].plot(t, vel_raw, c="0.7", lw=0.5, label="raw")
+    ax[1].plot(t, vel, label="Savitzky-Golay")
+    ax[1].set_ylabel(f"vel ({unit}/s)")
+
+    ax[2].plot(t, acc_raw, c="0.7", lw=0.5, label="raw")
+    ax[2].plot(t, acc, label="Savitzky-Golay")
+    ax[2].set_ylabel(f"acc ({unit}/s²)")
+    ax[2].set_xlabel("wall time (s)")
+
+    for a in ax:
+        a.axvline(T, ls=":", c="gray", lw=1)
+        a.legend(fontsize=8)
+        a.grid(alpha=0.3)
 
     plot_path.parent.mkdir(parents=True, exist_ok=True)
     plt.tight_layout()

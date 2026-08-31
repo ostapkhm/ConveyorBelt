@@ -5,13 +5,15 @@ import matplotlib.pyplot as plt
 
 os.environ.setdefault("MUJOCO_GL", "egl")
 import mujoco
+
 from recorder import Recorder
 from build_scene import build_model
  
 np.set_printoptions(precision=3, suppress=True, linewidth=100)
 
 
-def move_to(model, data, q_1, T, scaling_function, recorder=None, hz=50, **kwargs):
+
+def move_to(model, data, q_1, T, scaling_function, recorder=None, hz=30, **kwargs):
     """Consider only new configuration, not new position as for now."""
     # TODO: add motion in task space
 
@@ -35,6 +37,20 @@ def move_to(model, data, q_1, T, scaling_function, recorder=None, hz=50, **kwarg
 
     n_steps = int(T / dt) + 1
     ctrl_every = int(round((1 / hz) / dt))
+
+    # # non interpolated controls
+    # def step_and_log(step=None):
+    #     # ctrl held constant between refreshes -- zero-order hold, as on the bus
+    #     if step is not None and step % ctrl_every == 0:
+    #         u = min(step * dt / T, 1.0)
+    #         data.ctrl[:] = q_0 + (q_1 - q_0) * scaling_function(u)
+    #     mujoco.mj_step(model, data)
+    #     log_q.append(data.qpos[adr].copy())
+    #     log_c.append(data.ctrl.copy())
+    #     log_v.append(data.qvel[dof].copy())
+    #     log_a.append(data.qacc[dof].copy())
+    #     if recorder is not None:
+    #         recorder.capture(data)
 
     # helper to avoid DRY
     def step_and_log(step=None):
@@ -104,21 +120,15 @@ def main():
 
     for func_name, func in time_scaling_dict.items():
         model = build_model()
-        print("kp:", model.actuator_gainprm[:, 0])
-        print("kv:", -model.actuator_biasprm[:, 2])
-        print("armature:", model.dof_armature)
-        print("damping:", model.dof_damping)
-        print("frictionloss:", model.dof_frictionloss)
-
-        print(model.actuator_biasprm)
 
         data = mujoco.MjData(model)
         mujoco.mj_forward(model, data)
 
-        with Recorder(model, camera="back", fps=360) as rec:
+        with Recorder(model, camera="back", fps=120) as rec:
             move_to(model, data, q_1, T, func, recorder=rec,
                     plot_path=f"profile_{func_name}.png")
             rec.save(f"assets/motion_{func_name}.mp4", fps=30)
+
 
 
 if __name__ == "__main__":

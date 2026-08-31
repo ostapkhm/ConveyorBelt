@@ -77,7 +77,6 @@ def attach_arm(conveyor_scene, arm_scene):
     """Mount SO-101 arm onto basement."""
     pos, euler_deg = arm_mount_pose()
 
-    print(euler_deg)
     frame = conveyor_scene.worldbody.add_frame(
         name="arm_mount",
         pos=pos.tolist(),
