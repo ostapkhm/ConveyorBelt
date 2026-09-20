@@ -10,14 +10,14 @@ np.set_printoptions(precision=3, suppress=True, linewidth=100)
 
 
 # Hard coded constants for xml scene layout
-BOX1_DIMS = np.array([0.05, 0.09, 0.075])   # motor section
-BOX2_DIMS = np.array([0.50, 0.16, 0.075])   # belt
-BOX3_DIMS = np.array([0.14, 0.13, 0.085])   # basement
+BOX1_DIMS = np.array([0.05, 0.09, 0.05])   # motor section
+BOX2_DIMS = np.array([0.5, 0.13, 0.056])   # belt
+BOX3_DIMS = np.array([0.14, 0.13, 0.076])   # basement
 
 
 def compute_layout():
-    pos1 = BOX1_DIMS / 2.0
-    pos2 = BOX2_DIMS / 2.0 + np.array([0.02, BOX1_DIMS[1], 0.0])
+    pos1 = BOX1_DIMS / 2.0 + np.array([BOX2_DIMS[0] - 0.75*BOX1_DIMS[0], -BOX1_DIMS[1], 0])
+    pos2 = BOX2_DIMS / 2.0
     pos3 = pos2 + np.array([
         0.0,
         -BOX2_DIMS[1] / 2.0 - BOX3_DIMS[1] / 2.0,
@@ -66,6 +66,12 @@ def build_scene_xml():
                 <geom name="basement" type="box" size="{fmt(BOX3_DIMS / 2)}"
                         pos="{fmt(pos3)}" material="scene_gray"/>
             </body>
+             <site name="origin_x" type="capsule" fromto="0 0 0  0.1 0 0"
+                    size="0.003" rgba="1 0 0 1"/>
+            <site name="origin_y" type="capsule" fromto="0 0 0  0 0.1 0"
+                    size="0.003" rgba="0 1 0 1"/>
+            <site name="origin_z" type="capsule" fromto="0 0 0  0 0 0.1"
+                    size="0.003" rgba="0 0 1 1"/>
             <camera name="back" pos="0.5 0.8 0.5" xyaxes="-0.9587 0.2845 0  -0.1401 -0.4722 0.8703"/>
         </worldbody>
     </mujoco>
