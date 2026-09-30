@@ -1,18 +1,20 @@
 import os
 from pathlib import Path
 import numpy as np
+import time
 import matplotlib.pyplot as plt
+os.environ["MUJOCO_GL"] = "glfw"
 
-os.environ.setdefault("MUJOCO_GL", "egl")
+import mujoco.viewer
 import mujoco
  
 np.set_printoptions(precision=3, suppress=True, linewidth=100)
 
 
 # Hard coded constants for xml scene layout
-BOX1_DIMS = np.array([0.05, 0.09, 0.05])   # motor section
+BOX1_DIMS = np.array([0.05, 0.09, 0.05])   # drive section
 BOX2_DIMS = np.array([0.5, 0.13, 0.056])   # belt
-BOX3_DIMS = np.array([0.14, 0.13, 0.076])   # basement
+BOX3_DIMS = np.array([0.14, 0.13, 0.076])   # stand
 
 
 def compute_layout():
@@ -59,11 +61,11 @@ def build_scene_xml():
             <geom name="ground" type="plane" size="1 1 0.05" material="scene_grid"/>
     
             <body name="conveyor">
-                <geom name="motor"    type="box" size="{fmt(BOX1_DIMS / 2)}"
+                <geom name="drive"    type="box" size="{fmt(BOX1_DIMS / 2)}"
                         pos="{fmt(pos1)}" material="scene_dark"/>
                 <geom name="belt"     type="box" size="{fmt(BOX2_DIMS / 2)}"
                         pos="{fmt(pos2)}" material="scene_green"/>
-                <geom name="basement" type="box" size="{fmt(BOX3_DIMS / 2)}"
+                <geom name="stand" type="box" size="{fmt(BOX3_DIMS / 2)}"
                         pos="{fmt(pos3)}" material="scene_gray"/>
             </body>
              <site name="origin_x" type="capsule" fromto="0 0 0  0.1 0 0"
@@ -106,48 +108,14 @@ def build_model():
 
 
 def main():
-    xml = build_scene_xml()
-    
-    model = mujoco.MjModel.from_xml_string(xml)
+    model = build_model()
     data = mujoco.MjData(model)
-    mujoco.mj_forward(model, data)
 
-    with mujoco.Renderer(model, 480, 640) as renderer:
-        renderer.update_scene(data, "back")
-        pixels = renderer.render()
-        plt.imshow(pixels)
-        plt.show()
-
-    XML_SCENE_PATH = Path("models/conveyor.xml")
-    mujoco.mj_saveLastXML(str(XML_SCENE_PATH), model)
-    XML_ARM_PATH = Path("models/SO101/so101_new_calib.xml")
-    complete_scene, spec = attach_arm(XML_SCENE_PATH, XML_ARM_PATH)
-
-    data = mujoco.MjData(complete_scene)
-    mujoco.mj_forward(complete_scene, data)
-
-    with mujoco.Renderer(complete_scene, 480, 640) as renderer:
-        renderer.update_scene(data, "back")
-        pixels = renderer.render()
-        plt.imshow(pixels)
-        plt.show()
-
-    XML_COMPLETE_SCENE_PATH = Path("models/scene.xml")
-    spec.meshdir = str(Path("models/SO101/assets").resolve())
-    XML_COMPLETE_SCENE_PATH.write_text(spec.to_xml())
-
-
-    # Check the output path
-    model = mujoco.MjModel.from_xml_path(str(XML_COMPLETE_SCENE_PATH))
-    data = mujoco.MjData(model)
-    mujoco.mj_forward(model, data)
-
-    with mujoco.Renderer(model, 480, 640) as renderer:
-        renderer.update_scene(data, "back")
-        pixels = renderer.render()
-        plt.imshow(pixels)
-        plt.show()
-
-
+    with mujoco.viewer.launch_passive(model, data) as viewer:
+        while viewer.is_running():
+            mujoco.mj_step(model, data)
+            viewer.sync()
+            time.sleep(model.opt.timestep)
+  
 if __name__ == "__main__":
     main()

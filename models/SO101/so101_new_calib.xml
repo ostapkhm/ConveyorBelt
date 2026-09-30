@@ -104,6 +104,12 @@
                 <geom type="mesh" class="collision" pos="8.32667e-17 -0.000218214 0.000949706" quat="0 1 0 0" mesh="wrist_roll_follower_so101_v1" material="wrist_roll_follower_so101_v1_material"/>
                 <!-- Frame gripperframe -->
                 <site group="3" name="gripperframe" pos="-0.0079 -0.000218121 -0.0981274" quat="0.707107 -0 0.707107 -2.37788e-17"/>
+                <!-- Part wrist camera mount (WowRobo), added -->
+                <geom type="mesh" class="visual" pos="-0.000714278 0.0240206 -0.0231583" quat="-0.5 0.5 -0.5 -0.5" mesh="cam_mount_bracket" material="cam_mount_bracket_material"/>
+                <geom type="mesh" class="visual" pos="-0.000714278 0.0240206 -0.0231583" quat="-0.5 0.5 -0.5 -0.5" mesh="cam_mount_camera" material="cam_mount_camera_material"/>
+                <geom name="cam_frame_collision" type="box" class="collision" size="0.027 0.02525 0.0148" pos="-0.000714278 0.0672053 -0.0451976" quat="-0.683013 0.183013 -0.183013 -0.683013" rgba="1 0.3 0.3 0.3"/>
+                <geom name="cam_upright_collision" type="box" class="collision" size="0.0105 0.015 0.0145" pos="-0.000714278 0.0355206 -0.0246583" quat="-0.5 0.5 -0.5 -0.5" rgba="1 0.3 0.3 0.3"/>
+                <camera name="wrist_cam" pos="-0.000714278 0.0637301 -0.0568167" quat="-0.965926 0.258819 0 0" fovy="70"/>
                 <!-- Link moving_jaw_so101_v1 -->
                 <body name="moving_jaw_so101_v1" pos="0.0202 0.0188 -0.0234" quat="0.707107 0.707107 -1.85362e-08 1.85362e-08">
                   <!-- Joint from gripper to moving_jaw_so101_v1 -->
@@ -134,6 +140,10 @@
     <mesh file="motor_holder_so101_wrist_v1.stl"/>
     <mesh file="sts3215_03a_no_horn_v1.stl"/>
     <mesh file="base_so101_v2.stl"/>
+    <mesh file="cam_mount_bracket.stl"/>
+    <mesh file="cam_mount_camera.stl"/>
+    <material name="cam_mount_bracket_material" rgba="0.25 0.75 0.85 1"/>
+    <material name="cam_mount_camera_material" rgba="0.08 0.08 0.08 1"/>
     <material name="base_motor_holder_so101_v1_material" rgba="1 0.82 0.12 1"/>
     <material name="base_so101_v2_material" rgba="1 0.82 0.12 1"/>
     <material name="sts3215_03a_v1_material" rgba="0.1 0.1 0.1 1"/>
