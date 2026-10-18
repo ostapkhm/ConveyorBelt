@@ -31,6 +31,10 @@ class PRM:
         self.knn_graph = None
         self.sampled_configurations = None
 
+        # the only contact a start pose may have (convex-hull overlap, not real)
+        self.start_pair = tuple(sorted((model.body("arm_shoulder").id,
+                                        model.body("arm_lower_arm").id)))
+
     def weighted_dist(self, qa, qb):
         return np.linalg.norm(self.W * (qa - qb), axis=-1)
 
@@ -40,15 +44,26 @@ class PRM:
         mujoco.mj_collision(self.model, self.data)
         return self.data.ncon != 0
 
-    def path_collides(self, q_start, q_goal, n_steps=None):
-        """Local planner that checks for collision."""
+    def _contact_pairs(self):
+        """Body pairs currently in contact, as a set of sorted (body1, body2)."""
+        bodies = self.model.geom_bodyid
+        return {tuple(sorted((int(bodies[c.geom1]), int(bodies[c.geom2]))))
+                for c in self.data.contact[:self.data.ncon]}
+
+    def path_collides(self, q_start, q_goal, n_steps=None, skip_start=False):
+        """Local planner that checks for collision.
+
+        skip_start: ignore the shoulder <-> lower_arm contact; any other
+        contact along the way (e.g. with the belt) is still a collision.
+        """
         n_steps = self.n_interpolation_steps if n_steps is None else n_steps
         delta = q_goal - q_start
+        allowed = {self.start_pair} if skip_start else set()
         for u in np.linspace(0, 1, n_steps):
             self.data.qpos[:] = q_start + u * delta
             mujoco.mj_kinematics(self.model, self.data)
             mujoco.mj_collision(self.model, self.data)
-            if self.data.ncon:
+            if self._contact_pairs() - allowed:
                 return True
         return False
 
@@ -131,23 +146,24 @@ class PRM:
             self.save_roadmap(roadmap_path)
         return self.knn_graph, self.sampled_configurations
 
-    def _connect(self, q, reverse=False):
+    def _connect(self, q, reverse=False, skip_start=False):
         order = np.argsort(self.weighted_dist(self.sampled_configurations, q))
         for idx in order:
             node = self.sampled_configurations[idx]
             pair = (node, q) if reverse else (q, node)
-            if not self.path_collides(*pair):
+            if not self.path_collides(*pair, skip_start=skip_start):
                 return int(idx)
         return None
 
-    def _prune(self, waypoints):
+    def _prune(self, waypoints, skip_start=False):
         """Greedy shortcutting: from each kept waypoint, jump to the furthest
         later waypoint reachable by a collision-free straight line."""
         pruned = [waypoints[0]]
         i = 0
         while i < len(waypoints) - 1:
             j = len(waypoints) - 1
-            while j > i + 1 and self.path_collides(waypoints[i], waypoints[j]):
+            while j > i + 1 and self.path_collides(waypoints[i], waypoints[j],
+                                                   skip_start=skip_start and i == 0):
                 j -= 1
             pruned.append(waypoints[j])
             i = j
@@ -156,18 +172,23 @@ class PRM:
     
     def plan(self, q_initial, q_target, roadmap_path="assets/roadmap.npz", prune=True, verbose=False):
         """Returns the waypoints to traverse from q_initial to q_target."""
-        if self.does_collide(q_initial):
+        self.does_collide(q_initial)
+        start_pairs = self._contact_pairs()
+
+        if start_pairs - {self.start_pair}:
             raise RuntimeError("Start is in collision")
+        # only shoulder <-> lower_arm touching
+        skip_start = bool(start_pairs)       
 
         if self.does_collide(q_target):
             raise RuntimeError("Target is unreachable")
 
-        if not self.path_collides(q_initial, q_target):
+        if not self.path_collides(q_initial, q_target, skip_start=skip_start):
             return [q_initial, q_target]
-        
+
         self.load_or_build(roadmap_path)
 
-        q_start_idx = self._connect(q_initial)
+        q_start_idx = self._connect(q_initial, skip_start=skip_start)
         if q_start_idx is None:
             raise RuntimeError("q_initial cannot connect to the roadmap")
 
@@ -203,7 +224,7 @@ class PRM:
 
         if prune:
             n_before = len(waypoints)
-            waypoints = self._prune(waypoints)
+            waypoints = self._prune(waypoints, skip_start=skip_start)
             if verbose:
                 print(f"pruned {n_before} -> {len(waypoints)} waypoints")
 

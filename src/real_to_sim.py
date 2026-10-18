@@ -6,67 +6,109 @@ from pathlib import Path
 import numpy as np
 import mujoco
 import mujoco.viewer
+import cv2
 
 from lerobot.robots.so_follower import SO101Follower, SO101FollowerConfig
 from build_scene import build_model
+import utils
 
-JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex",
-          "wrist_flex", "wrist_roll", "gripper"]
+POSES_PATH = Path("assets/poses.json")
 
-RAD_PER_TICK = 2 * np.pi / 4096
-ZERO_TICK_PATH = Path("assets/zero_ticks.json")
-
-OVERRIDE = {"wrist_roll": (1255, 1018)}
-
+# Different enter chars in opencv and MuJoCo viewer
+KEY_ENTER_CV = (13, 10)
+KEY_ENTER_GLFW = (257, 335)
 
 def find_zero(robot, model, data):
     mujoco.mj_forward(model, data)
     with mujoco.viewer.launch_passive(model, data) as v:
         v.sync()
         input("Pose the real arm to match the viewer, then press Enter: ")
-        raw = robot.bus.sync_read("Present_Position", normalize=False)
+        ticks = utils.read_ticks(robot)
 
-    zero = {j: raw[j] for j in JOINTS}
-    ZERO_TICK_PATH.parent.mkdir(parents=True, exist_ok=True)
-    ZERO_TICK_PATH.write_text(json.dumps(zero, indent=2))
-    print(f"Saved {ZERO_TICK_PATH}")
-    return zero
+    utils.save_zero(ticks)
+    print(f"Saved {utils.ZERO_TICK_PATH}")
+
+def map_calibration_to_mujoco(robot):
+    cals = [robot.bus.calibration[j] for j in utils.JOINTS]
+    lo_ticks = np.array([c.range_min for c in cals])
+    hi_ticks = np.array([c.range_max for c in cals])
+
+    span = (hi_ticks - lo_ticks) % utils.RESOLUTION
+    lo = utils.ticks_to_q(lo_ticks)
+    hi = lo + span * utils.RAD_PER_TICK
+
+    for name, a, b in zip(utils.JOINTS, lo, hi):
+        print(f"{name:<16} [{min(a, b):+.4f}, {max(a, b):+.4f}]")
+
+def save_pose(q, ticks, frame):
+    """Append the current configuration (MuJoCo radians) to POSES_PATH."""
+    poses = json.loads(POSES_PATH.read_text()) if POSES_PATH.exists() else []
+    name = f"pose_{len(poses) + 1:02d}"
+
+    entry = {"name": name,
+             "q": [round(float(v), 5) for v in q],
+             "ticks": {j: int(t) for j, t in zip(utils.JOINTS, ticks)},
+             "time": time.strftime("%Y-%m-%d %H:%M:%S")}
+
+    if frame is not None:
+        image = POSES_PATH.parent / f"{name}.png"
+        cv2.imwrite(str(image), frame)
+        entry["image"] = image.name
+
+    poses.append(entry)
+    POSES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    POSES_PATH.write_text(json.dumps(poses, indent=2))
+    print(f"saved {name}: {np.round(q, 3)}  ({len(poses)} in {POSES_PATH})")
 
 
-def map_calibration_to_mujoco(robot, zero):
-    for name, cal in robot.bus.calibration.items():
-        res = robot.bus.model_resolution_table[robot.bus.motors[name].model]
-        z = zero[name]
+def mirror(robot, model, data):
+    utils.print_calibration(robot)
+    cap = utils.open_camera()
 
-        lo_tick, hi_tick = OVERRIDE.get(name, (cal.range_min, cal.range_max))
-        span = (hi_tick - lo_tick) % res
-        lo = ((lo_tick - z + res // 2) % res - res // 2) * 2 * np.pi / res
-        hi = lo + span * 2 * np.pi / res
+    save_requested = False
 
-        print(f"{name:<16} [{min(lo, hi):+.4f}, {max(lo, hi):+.4f}]")
+    def on_key(keycode):
+        nonlocal save_requested
+        if keycode in KEY_ENTER_GLFW:
+            save_requested = True
 
+    print("\nEnter (in the camera or viewer window) saves the pose, q quits.")
+    try:
+        with mujoco.viewer.launch_passive(model, data, key_callback=on_key) as viewer:
+            print("\n" + "  ".join(f"{j[:9]:>9}" for j in utils.JOINTS) + "   (ticks)")
+            last, frame = None, None
+            while viewer.is_running():
+                ticks = utils.read_ticks(robot)
 
-def mirror(robot, model, data, zero):
-    print("calibration in effect:")
-    for name, cal in robot.bus.calibration.items():
-        print(f"  {name:<16} range [{cal.range_min}, {cal.range_max}]"
-              f"  drive_mode={cal.drive_mode}, home_offset={cal.homing_offset}")
+                if last is None or np.abs(ticks - last).max() > 2:
+                    print("  ".join(f"{int(v)}" for v in ticks))
+                    last = ticks
 
-    with mujoco.viewer.launch_passive(model, data) as viewer:
-        print("\n" + "  ".join(f"{j[:9]:>9}" for j in JOINTS) + "   (ticks)")
-        last = None
-        while viewer.is_running():
-            raw = robot.bus.sync_read("Present_Position", normalize=False)
-            ticks = np.array([raw[j] for j in JOINTS])
+                q = utils.ticks_to_q(ticks)
+                data.qpos[:] = q
+                mujoco.mj_forward(model, data)
+                viewer.sync()
 
-            if last is None or np.abs(ticks - last).max() > 2:
-                print("  ".join(f"{v}" for v in ticks))
-                last = ticks
+                if cap is not None:
+                    ok, grabbed = cap.read()
+                    if ok:
+                        frame = grabbed
+                        cv2.imshow("wrist camera", frame)
+                    key = cv2.waitKey(1) & 0xFF
+                    if key in KEY_ENTER_CV:
+                        save_requested = True
+                    elif key == ord("q"):
+                        break
+                else:
+                    time.sleep(0.02)
 
-            data.qpos[:] = (ticks - np.array([zero[j] for j in JOINTS])) * RAD_PER_TICK
-            mujoco.mj_forward(model, data)
-            viewer.sync()
-            time.sleep(0.02)
+                if save_requested:
+                    save_pose(q, ticks, frame)
+                    save_requested = False
+    finally:
+        if cap is not None:
+            cap.release()
+            cv2.destroyAllWindows()
 
 
 def main():
@@ -77,16 +119,15 @@ def main():
     with SO101Follower(cfg) as robot:
         robot.bus.disable_torque()
 
-        if ZERO_TICK_PATH.exists():
-            zero = json.loads(ZERO_TICK_PATH.read_text())
-            print(f"Loaded {ZERO_TICK_PATH}")
+        if utils.ZERO_TICK_PATH.exists():
+            print(f"Loaded {utils.ZERO_TICK_PATH}")
         else:
-            zero = find_zero(robot, model, data)
+            find_zero(robot, model, data)
 
         if len(sys.argv) > 1 and sys.argv[1] == "ranges":
-            map_calibration_to_mujoco(robot, zero)
+            map_calibration_to_mujoco(robot)
         else:
-            mirror(robot, model, data, zero)
+            mirror(robot, model, data)
 
 
 if __name__ == "__main__":

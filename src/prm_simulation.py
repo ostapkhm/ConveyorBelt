@@ -11,6 +11,7 @@ import mujoco
 from recorder import Recorder
 from build_scene import build_model
 from time_scaling_experiment import move_to
+import utils
  
 np.set_printoptions(precision=3, suppress=True, linewidth=100)
 
@@ -103,13 +104,62 @@ def load_roadmap(path, W_expected=None):
 def weighted_dist(qa, qb, W):
     return np.linalg.norm(W * (qa - qb), axis=-1)
 
+def final_error(model, q_goal, q_reached, site="arm_gripperframe"):
+    """Report joint-space and end-effector error between a goal and a reached pose.
+
+    Works for simulated and hardware poses alike (both in MuJoCo radians).
+    """
+    data = mujoco.MjData(model)
+    sid = model.site(site).id
+
+    def tip(q):
+        data.qpos[:] = q
+        mujoco.mj_kinematics(model, data)
+        return data.site_xpos[sid].copy()
+
+    q_goal, q_reached = np.asarray(q_goal), np.asarray(q_reached)
+    err = q_reached - q_goal
+    names = [model.joint(j).name.removeprefix("arm_") for j in range(model.njnt)]
+
+    print(f"{'joint':<14}{'goal':>9}{'reached':>9}{'error':>9}{'ticks':>7}")
+    for n, g, r, e in zip(names, q_goal, q_reached, err):
+        print(f"{n:<14}{g:+9.4f}{r:+9.4f}{e:+9.4f}{e * utils.TICKS_PER_RAD:+7.1f}")
+
+    tip_err = tip(q_reached) - tip(q_goal)
+    print(f"max |joint error| {np.abs(err).max():.4f} rad "
+          f"({np.abs(err).max() * utils.TICKS_PER_RAD:.1f} ticks)")
+    print(f"{site} position error {np.linalg.norm(tip_err) * 1e3:.2f} mm "
+          f"(dx, dy, dz = {np.round(tip_err * 1e3, 2)} mm)")
+    return err, tip_err
+
+
+def correct_sim(model, data, q_goal, iters=3, settle=0.3, tol_ticks=2):
+    cmd = q_goal.copy()
+    for _ in range(iters):
+        err = q_goal - data.qpos
+        if np.all(np.abs(err) * utils.TICKS_PER_RAD < tol_ticks):
+            break
+        cmd += err
+        data.ctrl[:] = cmd
+        for _ in range(int(settle / model.opt.timestep)):
+            mujoco.mj_step(model, data)
+
+
 def main():
     model = build_model()
     plan_data = mujoco.MjData(model)
     sim_data  = mujoco.MjData(model)
 
-    q_initial = np.array([-1.91, 0.55, 0.2, 0.658, 1.1, 0])
-    q_target = np.array([0.9, -0.1, 0.3, 0.658, 1.1, 0])
+    q_initial = np.array([1.91, 0.55, 0.2, 0.658, 1.1, 0])
+    
+    q_target = np.array([
+      -0.95874,
+      0.26384,
+      -0.31753,
+      0.72573,
+      2.18592,
+      -0.16414
+    ])
     
     print("q_initial:", q_initial)
     print("q_target:", q_target)
@@ -178,9 +228,13 @@ def main():
     with Recorder(model, camera="back", fps=30) as rec:
         for q_next in waypoints:
             move_to(model, sim_data, q_next, T, quintic, recorder=rec, profile=False)
+
+        correct_sim(model, sim_data, q_next, iters=3, settle=0.3, tol_ticks=2)
+
         rec.save("assets/motion_prm.mp4", fps=30)
 
     print("Final position:", sim_data.qpos)
+    final_error(model, q_target, sim_data.qpos.copy())
 
 
 

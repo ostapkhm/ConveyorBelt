@@ -16,8 +16,8 @@
     </default>
   </default>
   <!-- Additional joints_properties.xml -->
-    <default>
-      <default class="sts3215">
+  <default>
+    <default class="sts3215">
       <geom contype="0" conaffinity="0"/>
       <joint armature="0.1" damping="0.6" frictionloss="0.1"/>
       <position kp="50" dampratio="1" forcerange="-3.35 3.35"/>
