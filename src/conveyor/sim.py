@@ -1,16 +1,45 @@
+"""Simulation helpers: video recording, timed moves, and the error of a reached pose."""
+
 import os
 from pathlib import Path
+
 import numpy as np
 import matplotlib.pyplot as plt
+import imageio.v2 as imageio
 
 os.environ.setdefault("MUJOCO_GL", "egl")
 import mujoco
 
-from recorder import Recorder
-from build_scene import build_model
- 
-np.set_printoptions(precision=3, suppress=True, linewidth=100)
+from conveyor.hardware import TICKS_PER_RAD
+from conveyor.paths import ASSETS
 
+
+class Recorder:
+    def __init__(self, model, camera="back", fps=30, height=480, width=640):
+        self.renderer = mujoco.Renderer(model, height, width)
+        self.camera = camera
+        self.fps = fps
+        self.frames = []
+        self.t0 = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.renderer.close()
+        return False
+
+    def capture(self, data):
+        if self.t0 is None:
+            self.t0 = data.time
+        if len(self.frames) < (data.time - self.t0) * self.fps:
+            self.renderer.update_scene(data, self.camera)
+            self.frames.append(self.renderer.render())
+
+    def save(self, path, fps=None):
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        imageio.mimwrite(path, self.frames, fps=fps or self.fps)
+        print(f"saved {path}  ({len(self.frames)} frames)")
 
 
 def move_to(model, data, q_1, T, scaling_function, recorder=None, hz=30, **kwargs):
@@ -18,7 +47,7 @@ def move_to(model, data, q_1, T, scaling_function, recorder=None, hz=30, **kwarg
     # TODO: add motion in task space
 
     profile = kwargs.get("profile", True)
-    out_dir = kwargs.get("out_dir", "assets")
+    out_dir = kwargs.get("out_dir", ASSETS)
     plot_path = out_dir / Path(kwargs.get("plot_path", "profile.png"))
 
     os.makedirs(out_dir, exist_ok=True)
@@ -26,19 +55,19 @@ def move_to(model, data, q_1, T, scaling_function, recorder=None, hz=30, **kwarg
 
     dt = model.opt.timestep
 
-    # get actuators configuration indexes
+    # Get actuators configuration indexes
     jids = [model.actuator_trnid[a, 0] for a in range(model.nu)]
     adr = np.array([model.jnt_qposadr[j] for j in jids])
     dof = np.array([model.jnt_dofadr[j] for j in jids])
 
-    # get current configuration for actuator-driven joints
+    # Get current configuration for actuator-driven joints
     q_0 = data.qpos[adr].copy()
     q_1 = np.asarray(q_1, dtype=float)
 
     n_steps = int(T / dt) + 1
     ctrl_every = int(round((1 / hz) / dt))
 
-    # # non interpolated controls
+    # Non-interpolated version of step_and_log
     # def step_and_log(step=None):
     #     # ctrl held constant between refreshes -- zero-order hold, as on the bus
     #     if step is not None and step % ctrl_every == 0:
@@ -52,7 +81,7 @@ def move_to(model, data, q_1, T, scaling_function, recorder=None, hz=30, **kwarg
     #     if recorder is not None:
     #         recorder.capture(data)
 
-    # helper to avoid DRY
+    # Interpolated version; helper to avoid repetition
     def step_and_log(step=None):
         if step is not None:
             k = step // ctrl_every
@@ -69,11 +98,11 @@ def move_to(model, data, q_1, T, scaling_function, recorder=None, hz=30, **kwarg
         if recorder is not None:
             recorder.capture(data)
 
-    # interpolation
+    # Interpolation
     for step in range(n_steps):
         step_and_log(step)
 
-    # wait additional time to settle PD controller
+    # Wait additional time to settle PD controller
     for _ in range(int(n_steps * 0.2) + 1):
         step_and_log()
 
@@ -84,7 +113,7 @@ def move_to(model, data, q_1, T, scaling_function, recorder=None, hz=30, **kwarg
         acc = np.array(log_a)
         t = np.arange(len(vel)) * dt
 
-        # select furthest moving joint
+        # Select furthest moving joint
         j = int(np.argmax(np.abs(q_1 - q_0)))
         err = pos_act[:, j] - pos_cmd[:, j]
         i_T = int(T / dt)
@@ -110,26 +139,42 @@ def move_to(model, data, q_1, T, scaling_function, recorder=None, hz=30, **kwarg
         print(f"saved {plot_path}")
 
 
-def main():
-    quintic = lambda u: u**3 * (10 - 15*u + 6*u**2)
-    linear = lambda u: u
+def final_error(model, q_goal, q_reached, site="arm_gripperframe"):
+    """Report joint-space and end-effector error between a goal and a reached pose.
 
-    time_scaling_dict = {'linear': linear, 'quintic': quintic}
-    T = 1
-    q_1 = np.array([0, 0, 0, 1.5, 2.3, 0])
+    Works for simulated and hardware poses alike (both in MuJoCo radians).
+    """
+    data = mujoco.MjData(model)
+    sid = model.site(site).id
 
-    for func_name, func in time_scaling_dict.items():
-        model = build_model()
+    def tip(q):
+        data.qpos[:] = q
+        mujoco.mj_kinematics(model, data)
+        return data.site_xpos[sid].copy()
 
-        data = mujoco.MjData(model)
-        mujoco.mj_forward(model, data)
+    q_goal, q_reached = np.asarray(q_goal), np.asarray(q_reached)
+    err = q_reached - q_goal
+    names = [model.joint(j).name.removeprefix("arm_") for j in range(model.njnt)]
 
-        with Recorder(model, camera="back", fps=120) as rec:
-            move_to(model, data, q_1, T, func, recorder=rec,
-                    plot_path=f"profile_{func_name}.png")
-            rec.save(f"assets/motion_{func_name}.mp4", fps=30)
+    print(f"{'joint':<14}{'goal':>9}{'reached':>9}{'error':>9}{'ticks':>7}")
+    for n, g, r, e in zip(names, q_goal, q_reached, err):
+        print(f"{n:<14}{g:+9.4f}{r:+9.4f}{e:+9.4f}{e * TICKS_PER_RAD:+7.1f}")
+
+    tip_err = tip(q_reached) - tip(q_goal)
+    print(f"max |joint error| {np.abs(err).max():.4f} rad "
+          f"({np.abs(err).max() * TICKS_PER_RAD:.1f} ticks)")
+    print(f"{site} position error {np.linalg.norm(tip_err) * 1e3:.2f} mm "
+          f"(dx, dy, dz = {np.round(tip_err * 1e3, 2)} mm)")
+    return err, tip_err
 
 
-
-if __name__ == "__main__":
-    main()
+def correct_sim(model, data, q_goal, iters=3, settle=0.3, tol_ticks=2):
+    cmd = q_goal.copy()
+    for _ in range(iters):
+        err = q_goal - data.qpos
+        if np.all(np.abs(err) * TICKS_PER_RAD < tol_ticks):
+            break
+        cmd += err
+        data.ctrl[:] = cmd
+        for _ in range(int(settle / model.opt.timestep)):
+            mujoco.mj_step(model, data)

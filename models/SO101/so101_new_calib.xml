@@ -1,6 +1,10 @@
 <?xml version="1.0" ?>
 <!-- Generated using onshape-to-robot -->
 <!-- Onshape https://cad.onshape.com/documents/7715cc284bb430fe6dab4ffd/w/4fd0791b683777b02f8d975a/e/826c553ede3b7592eb9ca800 -->
+<!-- Source: https://github.com/TheRobotStudio/SO-ARM100/blob/main/Simulation/SO101/so101_new_calib.xml (Apache-2.0, see LICENSE) -->
+<!-- Modified by Ostap Khomenko: sts3215 joint and actuator parameters, joint and control ranges
+     calibrated to the real arm, added wrist camera mount with collision boxes and wrist_cam.
+     The mount meshes (assets/cam_mount_bracket.stl, assets/cam_mount_camera.stl) are original work (MIT, see the repo root LICENSE). -->
 <mujoco model="so101_new_calib">
   <compiler angle="radian" meshdir="assets" autolimits="true"/>
   <default>
@@ -16,8 +20,8 @@
     </default>
   </default>
   <!-- Additional joints_properties.xml -->
-    <default>
-      <default class="sts3215">
+  <default>
+    <default class="sts3215">
       <geom contype="0" conaffinity="0"/>
       <joint armature="0.1" damping="0.6" frictionloss="0.1"/>
       <position kp="50" dampratio="1" forcerange="-3.35 3.35"/>
