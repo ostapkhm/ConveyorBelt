@@ -1,7 +1,14 @@
+"""Map the real arm to MuJoCo. On the first run, records the zero ticks.
+
+  no argument: mirror the real arm in the viewer; Enter saves the pose to assets/poses.json
+  ranges:      print the joint ranges in MuJoCo radians
+
+Run: uv run python experiments/sim-real-calibration/real_to_sim.py [ranges]
+"""
+
 import json
 import sys
 import time
-from pathlib import Path
 
 import numpy as np
 import mujoco
@@ -9,12 +16,13 @@ import mujoco.viewer
 import cv2
 
 from lerobot.robots.so_follower import SO101Follower, SO101FollowerConfig
-from build_scene import build_model
-import utils
+from conveyor import hardware
+from conveyor.paths import ASSETS
+from conveyor.scene import build_model
 
-POSES_PATH = Path("assets/poses.json")
+POSES_PATH = ASSETS / "poses.json"
 
-# Different enter chars in opencv and MuJoCo viewer
+# Different enter chars in OpenCV and MuJoCo viewer
 KEY_ENTER_CV = (13, 10)
 KEY_ENTER_GLFW = (257, 335)
 
@@ -23,21 +31,21 @@ def find_zero(robot, model, data):
     with mujoco.viewer.launch_passive(model, data) as v:
         v.sync()
         input("Pose the real arm to match the viewer, then press Enter: ")
-        ticks = utils.read_ticks(robot)
+        ticks = hardware.read_ticks(robot)
 
-    utils.save_zero(ticks)
-    print(f"Saved {utils.ZERO_TICK_PATH}")
+    hardware.save_zero(ticks)
+    print(f"Saved {hardware.ZERO_TICK_PATH}")
 
 def map_calibration_to_mujoco(robot):
-    cals = [robot.bus.calibration[j] for j in utils.JOINTS]
+    cals = [robot.bus.calibration[j] for j in hardware.JOINTS]
     lo_ticks = np.array([c.range_min for c in cals])
     hi_ticks = np.array([c.range_max for c in cals])
 
-    span = (hi_ticks - lo_ticks) % utils.RESOLUTION
-    lo = utils.ticks_to_q(lo_ticks)
-    hi = lo + span * utils.RAD_PER_TICK
+    span = (hi_ticks - lo_ticks) % hardware.RESOLUTION
+    lo = hardware.ticks_to_q(lo_ticks)
+    hi = lo + span * hardware.RAD_PER_TICK
 
-    for name, a, b in zip(utils.JOINTS, lo, hi):
+    for name, a, b in zip(hardware.JOINTS, lo, hi):
         print(f"{name:<16} [{min(a, b):+.4f}, {max(a, b):+.4f}]")
 
 def save_pose(q, ticks, frame):
@@ -47,7 +55,7 @@ def save_pose(q, ticks, frame):
 
     entry = {"name": name,
              "q": [round(float(v), 5) for v in q],
-             "ticks": {j: int(t) for j, t in zip(utils.JOINTS, ticks)},
+             "ticks": {j: int(t) for j, t in zip(hardware.JOINTS, ticks)},
              "time": time.strftime("%Y-%m-%d %H:%M:%S")}
 
     if frame is not None:
@@ -62,8 +70,8 @@ def save_pose(q, ticks, frame):
 
 
 def mirror(robot, model, data):
-    utils.print_calibration(robot)
-    cap = utils.open_camera()
+    hardware.print_calibration(robot)
+    cap = hardware.open_camera()
 
     save_requested = False
 
@@ -75,16 +83,16 @@ def mirror(robot, model, data):
     print("\nEnter (in the camera or viewer window) saves the pose, q quits.")
     try:
         with mujoco.viewer.launch_passive(model, data, key_callback=on_key) as viewer:
-            print("\n" + "  ".join(f"{j[:9]:>9}" for j in utils.JOINTS) + "   (ticks)")
+            print("\n" + "  ".join(f"{j[:9]:>9}" for j in hardware.JOINTS) + "   (ticks)")
             last, frame = None, None
             while viewer.is_running():
-                ticks = utils.read_ticks(robot)
+                ticks = hardware.read_ticks(robot)
 
                 if last is None or np.abs(ticks - last).max() > 2:
                     print("  ".join(f"{int(v)}" for v in ticks))
                     last = ticks
 
-                q = utils.ticks_to_q(ticks)
+                q = hardware.ticks_to_q(ticks)
                 data.qpos[:] = q
                 mujoco.mj_forward(model, data)
                 viewer.sync()
@@ -119,8 +127,8 @@ def main():
     with SO101Follower(cfg) as robot:
         robot.bus.disable_torque()
 
-        if utils.ZERO_TICK_PATH.exists():
-            print(f"Loaded {utils.ZERO_TICK_PATH}")
+        if hardware.ZERO_TICK_PATH.exists():
+            print(f"Loaded {hardware.ZERO_TICK_PATH}")
         else:
             find_zero(robot, model, data)
 

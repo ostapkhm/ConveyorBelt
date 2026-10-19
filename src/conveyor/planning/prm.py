@@ -1,16 +1,15 @@
+"""Probabilistic roadmap (PRM) planner in joint space, with MuJoCo collision checks and path pruning."""
+
 import os
 from pathlib import Path
 import numpy as np
 from scipy.spatial.distance import pdist, squareform
 from collections import defaultdict
-from a_star import AStarAlgorithm
+from conveyor.planning.a_star import AStarAlgorithm
+from conveyor.paths import ASSETS
 
 os.environ.setdefault("MUJOCO_GL", "egl")
 import mujoco
-
-from recorder import Recorder
-from build_scene import build_model
-from time_scaling_experiment import move_to
 
 np.set_printoptions(precision=3, suppress=True, linewidth=100)
 
@@ -31,7 +30,7 @@ class PRM:
         self.knn_graph = None
         self.sampled_configurations = None
 
-        # the only contact a start pose may have (convex-hull overlap, not real)
+        # The only contact a start pose may have (convex-hull overlap, not real)
         self.start_pair = tuple(sorted((model.body("arm_shoulder").id,
                                         model.body("arm_lower_arm").id)))
 
@@ -157,7 +156,8 @@ class PRM:
 
     def _prune(self, waypoints, skip_start=False):
         """Greedy shortcutting: from each kept waypoint, jump to the furthest
-        later waypoint reachable by a collision-free straight line."""
+        later waypoint reachable by a collision-free straight line.
+        """
         pruned = [waypoints[0]]
         i = 0
         while i < len(waypoints) - 1:
@@ -169,16 +169,16 @@ class PRM:
             i = j
         return pruned
 
-    
-    def plan(self, q_initial, q_target, roadmap_path="assets/roadmap.npz", prune=True, verbose=False):
-        """Returns the waypoints to traverse from q_initial to q_target."""
+
+    def plan(self, q_initial, q_target, roadmap_path=ASSETS / "roadmap.npz", prune=True, verbose=False):
+        """Return the waypoints to traverse from q_initial to q_target."""
         self.does_collide(q_initial)
         start_pairs = self._contact_pairs()
 
         if start_pairs - {self.start_pair}:
             raise RuntimeError("Start is in collision")
-        # only shoulder <-> lower_arm touching
-        skip_start = bool(start_pairs)       
+        # Only shoulder <-> lower_arm touching
+        skip_start = bool(start_pairs)
 
         if self.does_collide(q_target):
             raise RuntimeError("Target is unreachable")
@@ -196,7 +196,7 @@ class PRM:
         if q_end_idx is None:
             raise RuntimeError("q_target cannot connect to the roadmap")
 
-        # calculate optimistic cost to go
+        # Calculate optimistic cost to go
         optimistic_ctgs = self.weighted_dist(
             self.sampled_configurations, self.sampled_configurations[q_end_idx])
 
@@ -229,36 +229,3 @@ class PRM:
                 print(f"pruned {n_before} -> {len(waypoints)} waypoints")
 
         return waypoints
-
-def main():
-    model = build_model()
-    plan_data = mujoco.MjData(model)
-    sim_data = mujoco.MjData(model)
-
-    q_initial = np.array([0.5, 0.3, 0.0, 0.2, -0.1, 0.0])
-    q_target = np.array([0.0, 0.3, 0.0, 0.2, -0.1, 0.0])
-
-    print("q_initial:", q_initial)
-    print("q_target:", q_target)
-
-    quintic = lambda u: u**3 * (10 - 15*u + 6*u**2)
-    T = 1
-
-    mujoco.mj_resetData(model, sim_data)
-    sim_data.qpos[:] = q_initial
-    mujoco.mj_forward(model, sim_data)
-
-    prm = PRM(model, plan_data, W=np.ones(6), k=5, n_sampled_points=10_000)
-    waypoints = prm.plan(q_initial, q_target,
-                         roadmap_path="assets/unweighted_roadmap.npz")
-
-    with Recorder(model, camera="back", fps=30) as rec:
-        for q_next in waypoints[1:]:
-            move_to(model, sim_data, q_next, T, quintic, recorder=rec, profile=False)
-        rec.save("assets/motion_prm.mp4", fps=30)
-
-    print("Final position:", sim_data.qpos)
-
-
-if __name__ == "__main__":
-    main()

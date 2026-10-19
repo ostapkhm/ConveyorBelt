@@ -1,9 +1,19 @@
+"""Linear vs. quintic time scaling on the real arm (moves the arm); saves plots to assets/test/.
+
+Uses lerobot's normalized joint units (degrees), not conveyor.hardware.
+
+Run: uv run python experiments/sim-real-calibration/time_scaling_real.py
+"""
+
 import time
 import numpy as np
 from lerobot.robots.so_follower import SO101Follower, SO101FollowerConfig
 import matplotlib.pyplot as plt
 from pathlib import Path
 from scipy.signal import savgol_filter
+
+from conveyor.paths import ASSETS
+from conveyor.time_scaling import linear, quintic
 
 
 JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex",
@@ -14,7 +24,7 @@ def read_q(robot):
     return np.array([obs[f"{j}.pos"] for j in JOINTS])
 
 def as_array(target):
-    """dict with '.pos' keys -> array in JOINTS order."""
+    """Dict with '.pos' keys -> array in JOINTS order."""
     if isinstance(target, dict):
         return np.array([target[f"{j}.pos"] for j in JOINTS], dtype=float)
     return np.asarray(target, dtype=float)
@@ -50,7 +60,7 @@ def move_to_real(robot, q_1, T, scaling_function,
         now = time.perf_counter()
         elapsed = now - t_start
 
-        # refresh the setpoint on its own schedule
+        # Refresh the setpoint on its own schedule
         if now >= next_ctrl:
             u = min(elapsed / T, 1.0)
             q = q_0 + (q_1 - q_0) * scaling_function(u)
@@ -126,13 +136,11 @@ def profile(t, T, cmd, act, name, plot_path):
 
 
 def main():
-    cfg = SO101FollowerConfig(port="/dev/ttyACM0", id="my_arm")
+    cfg = SO101FollowerConfig(port="/dev/so101_follower", id="my_arm")
 
-    quintic = lambda u: u**3 * (10 - 15*u + 6*u**2)
-    linear = lambda u: u
     T = 1.0
 
-    out_dir = Path("assets/test")
+    out_dir = ASSETS / "test"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     q_initial = as_array({f"{j}.pos": 0.0 for j in JOINTS})

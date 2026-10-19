@@ -1,6 +1,7 @@
 # my stuff
-assets/
-models/
+/assets/
+/outputs/
+models/**/*.part
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

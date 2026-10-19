@@ -1,20 +1,20 @@
+"""MuJoCo scene: the conveyor (drive section, belt, stand) with the SO-101 arm on the stand."""
+
 import os
-from pathlib import Path
 import numpy as np
-import time
-import matplotlib.pyplot as plt
 os.environ["MUJOCO_GL"] = "glfw"
 
-import mujoco.viewer
 import mujoco
- 
+
+from conveyor.paths import MODELS
+
 np.set_printoptions(precision=3, suppress=True, linewidth=100)
 
 
-# Hard coded constants for xml scene layout
-BOX1_DIMS = np.array([0.05, 0.09, 0.05])   # drive section
-BOX2_DIMS = np.array([0.5, 0.13, 0.056])   # belt
-BOX3_DIMS = np.array([0.14, 0.13, 0.076])   # stand
+# Hard-coded constants for the XML scene layout
+BOX1_DIMS = np.array([0.05, 0.09, 0.05])   # Drive section
+BOX2_DIMS = np.array([0.5, 0.13, 0.056])   # Belt
+BOX3_DIMS = np.array([0.14, 0.13, 0.076])   # Stand
 
 
 def compute_layout():
@@ -26,7 +26,7 @@ def compute_layout():
         -pos2[2] + BOX3_DIMS[2] / 2.0,
     ])
     return pos1, pos2, pos3
- 
+
 def arm_mount_pose():
     _, _, pos3 = compute_layout()
     pos = np.array([
@@ -50,16 +50,16 @@ def build_scene_xml():
                     rgb1=".1 .2 .3" rgb2=".2 .3 .4" width="300" height="300"/>
             <material name="scene_grid" texture="scene_grid_tex" texrepeat="8 8"
                     texuniform="true" reflectance=".2"/>
-        
+
             <material name="scene_dark"  rgba="0.2 0.2 0.2 1"/>
             <material name="scene_green" rgba="0.1 0.5 0.2 1"/>
             <material name="scene_gray"  rgba="0.4 0.4 0.4 1"/>
         </asset>
-        
+
         <worldbody>
             <light name="scene_top" pos="0.3 0.1 0.8" dir="0 0 -1" directional="true"/>
             <geom name="ground" type="plane" size="1 1 0.05" material="scene_grid"/>
-    
+
             <body name="conveyor">
                 <geom name="drive"    type="box" size="{fmt(BOX1_DIMS / 2)}"
                         pos="{fmt(pos1)}" material="scene_dark"/>
@@ -82,7 +82,7 @@ def build_scene_xml():
 
 
 def attach_arm(conveyor_scene, arm_scene):
-    """Mount SO-101 arm onto basement."""
+    """Mount the SO-101 arm onto the stand."""
     pos, euler_deg = arm_mount_pose()
 
     frame = conveyor_scene.worldbody.add_frame(
@@ -90,10 +90,10 @@ def attach_arm(conveyor_scene, arm_scene):
         pos=pos.tolist(),
         euler=np.deg2rad(euler_deg).tolist(),
     )
- 
+
     arm_root = arm_scene.worldbody.bodies[0]
- 
-    # add prefix so that added objects cannot collide with names already in the scene
+
+    # Add prefix so that added objects cannot collide with names already in the scene
     try:
         frame.attach_body(arm_root, prefix="arm_")
     except (AttributeError, TypeError):
@@ -103,19 +103,6 @@ def attach_arm(conveyor_scene, arm_scene):
 
 def build_model():
     scene = mujoco.MjSpec.from_string(build_scene_xml())
-    arm = mujoco.MjSpec.from_file("models/SO101/so101_new_calib.xml")
+    arm = mujoco.MjSpec.from_file(str(MODELS / "SO101" / "so101_new_calib.xml"))
     return attach_arm(scene, arm)
 
-
-def main():
-    model = build_model()
-    data = mujoco.MjData(model)
-
-    with mujoco.viewer.launch_passive(model, data) as viewer:
-        while viewer.is_running():
-            mujoco.mj_step(model, data)
-            viewer.sync()
-            time.sleep(model.opt.timestep)
-  
-if __name__ == "__main__":
-    main()
