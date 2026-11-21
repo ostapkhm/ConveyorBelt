@@ -1,0 +1,165 @@
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+import numpy as np
+import torch
+
+from lerobot.configs import PipelineFeatureType, PolicyFeature
+from lerobot.lerobot_types import EnvTransition, TransitionKey
+from lerobot.teleoperators.utils import TeleopEvents
+
+from lerobot.processor.hil_processor import TELEOP_ACTION_KEY
+from lerobot.processor.pipeline import ProcessorStep, ProcessorStepRegistry
+
+if TYPE_CHECKING:
+    from lerobot.model.kinematics import RobotKinematics
+    from lerobot.teleoperators.teleoperator import Teleoperator
+
+# Gripper classes as decoded by GripperVelocityToJoint (discrete mode):
+# 0 - position increases, 1 - stay, 2 - position decreases.
+# Gripper positions are RANGE_0_100 on both arms (0 = closed on this setup).
+GRIPPER_OPEN, GRIPPER_STAY, GRIPPER_CLOSE = 0, 1, 2
+
+
+@ProcessorStepRegistry.register("leader_follower_processor")
+@dataclass
+class LeaderFollowerProcessorStep(ProcessorStep):
+    """
+    Processor for leader-follower teleoperation step.
+    1) When not intervening the leader mimics the follower (`leader_device.follow`).
+    2) When does interviene - replaces `complementary_data["teleop_action"]` with an EE-delta
+       action tensor (substitutes policy actions in later steps).
+
+    Attributes:
+        leader_device: Teleoperator with `follow(follower_pos: dict)` (mimic mode).
+        motor_names: Motor order, same as the follower bus (gripper last).
+        kinematics: FK solver for the arm (joint positions in degrees).
+        end_effector_step_sizes: Max EE step per action in metres, shape (3,) for x, y, z.
+        use_gripper: Append the discrete gripper class to the action.
+        grip_close_below: Leader gripper (0-100) below this -> close.
+        grip_open_above: Leader gripper (0-100) above this -> open.
+
+    Clutch: on the first intervening tick the EE mismatch between the arms (leader tracking
+    error, calibration, sag) is stored as `_offset` and subtracted afterwards, so the
+    follower follows the leader's motion since the grab, never its absolute pose.
+
+    Gripper: the leader's opening is mapped to an intent with hysteresis, not compared with
+    the follower. Closed leader -> CLOSE on every tick (keeps squeezing an object), open
+    leader -> OPEN, in between -> keep the previous intent (no chatter at a threshold).
+    """
+
+    leader_device: "Teleoperator"
+    motor_names: list[str]
+    kinematics: "RobotKinematics"
+    end_effector_step_sizes: np.ndarray
+    use_gripper: bool = True
+    grip_close_below: float = 8.0
+    grip_open_above: float = 15.0
+    _offset: np.ndarray | None = field(default=None, init=False, repr=False)  # follower_ee - leader_ee at grab
+    _grip_class: int = field(default=GRIPPER_STAY, init=False, repr=False)  # last gripper intent
+
+    def __post_init__(self):
+        if not self.grip_close_below < self.grip_open_above:
+            raise ValueError("grip_close_below must be smaller than grip_open_above")
+
+    def _joints(self, pos: dict[str, float]) -> np.ndarray:
+        return np.array([pos[f"{m}.pos"] for m in self.motor_names], dtype=float)
+
+    def _ee(self, q: np.ndarray) -> np.ndarray:
+        return self.kinematics.forward_kinematics(q)[:3, 3]
+
+    @staticmethod
+    def _reference(complementary: dict, follower: np.ndarray) -> np.ndarray:
+        """Joints the next EE target is built from: the previous IK solution, else the measured follower.
+
+        EEReferenceAndDelta (use_ik_solution=True) adds the action to FK(IK_solution), not to the
+        measured pose. Comparing the leader against the measured follower, which lags its target by
+        a few ticks, closes a delayed integrator loop and makes the follower oscillate.
+        """
+        q = complementary.get("IK_solution")
+        if q is None:
+            return follower
+        q = np.asarray(q, dtype=float)
+        ref = follower.copy()
+        n = min(len(q), len(follower) - 1)
+        ref[:n] = q[:n]
+        return ref
+
+    def ee_action_leader_relative(
+        self, leader: np.ndarray, follower: np.ndarray, offset: np.ndarray | None = None
+    ) -> np.ndarray:
+        """
+        Delta action that moves the follower toward the leader's pose.
+
+        `offset` (follower_ee - leader_ee at grab time) is added to the leader's EE,
+        so a mismatch that existed when the intervention started produces no motion.
+        """
+        step = np.asarray(self.end_effector_step_sizes, dtype=float)
+
+        leader_ee_pos = self._ee(leader)
+        ee_delta = leader_ee_pos - self._ee(follower)
+
+        if offset is not None:
+            ee_delta += offset
+
+        ee_delta_normalized = np.clip(ee_delta, -step, step) / step
+
+        if not self.use_gripper:
+            return ee_delta_normalized.astype(np.float32)
+
+        gripper_action = self.gripper_class(leader[-1])
+        return np.append(ee_delta_normalized, gripper_action).astype(np.float32)
+
+    def gripper_class(self, leader_gripper: float) -> int:
+        """Leader gripper opening (0-100) -> discrete class, with hysteresis."""
+        if leader_gripper < self.grip_close_below:
+            self._grip_class = GRIPPER_CLOSE
+        elif leader_gripper > self.grip_open_above:
+            self._grip_class = GRIPPER_OPEN
+        # in between: keep the previous intent
+        return self._grip_class
+
+    def __call__(self, transition: EnvTransition) -> EnvTransition:
+        new_transition = transition.copy()
+        follower_pos = new_transition[TransitionKey.OBSERVATION]
+        info = new_transition.get(TransitionKey.INFO) or {}
+
+        if not info.get(TeleopEvents.IS_INTERVENTION, False):
+            self._offset = None
+            self._grip_class = GRIPPER_STAY
+            self.leader_device.follow(follower_pos)
+            return new_transition
+
+        complementary = dict(new_transition.get(TransitionKey.COMPLEMENTARY_DATA) or {})
+        leader = self._joints(complementary[TELEOP_ACTION_KEY])
+        follower = self._joints(follower_pos)
+
+        ref = self._reference(complementary, follower)
+        if self._offset is None:
+            self._offset = self._ee(ref) - self._ee(leader)
+
+        complementary[TELEOP_ACTION_KEY] = torch.from_numpy(
+            self.ee_action_leader_relative(leader, ref, self._offset)
+        )
+        new_transition[TransitionKey.COMPLEMENTARY_DATA] = complementary
+        return new_transition
+
+    def reset(self) -> None:
+        """Called by action_processor.reset() at every episode start."""
+        self._offset = None
+        self._grip_class = GRIPPER_STAY
+        self.leader_device.start_episode()
+
+    def get_config(self) -> dict:
+        return {
+            "motor_names": self.motor_names,
+            "end_effector_step_sizes": np.asarray(self.end_effector_step_sizes).tolist(),
+            "use_gripper": self.use_gripper,
+            "grip_close_below": self.grip_close_below,
+            "grip_open_above": self.grip_open_above,
+        }
+
+    def transform_features(
+        self, features: dict[PipelineFeatureType, dict[str, PolicyFeature]]
+    ) -> dict[PipelineFeatureType, dict[str, PolicyFeature]]:
+        return features

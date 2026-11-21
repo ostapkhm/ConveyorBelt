@@ -3,13 +3,13 @@ name = "conveyorbelt"
 version = "0.1.0"
 description = "SO-101 arm and a conveyor belt in MuJoCo and on hardware: a testbed for comparing robot-learning policies in quasi-dynamic manipulation."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = [
     "imageio[ffmpeg]>=2.37.4",
-    "lerobot>=0.4.4",
+    "lerobot[hilserl,serial-motors]>=0.7.0",
     "matplotlib>=3.11.1",
     "mediapy>=1.2.7",
-    "mujoco>=3.12.0",
+    "mujoco>=3.3, <3.9",
     "feetech-servo-sdk",
     "scipy>=1.17.1",
     "opencv-python>=5.0.0.93",
@@ -24,3 +24,4 @@ packages = ["src/conveyor"]
 
 [tool.uv]
 override-dependencies = ["opencv-python-headless; sys_platform == 'never'"]
+

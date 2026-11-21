@@ -1,0 +1,70 @@
+{
+    "env": {
+        "name": "real_robot",
+        "fps": 30,
+        "robot": {
+            "type": "so101_follower",
+            "port": "/dev/so101_follower",
+            "id": "my_arm",
+            "use_degrees": true,
+            "cameras": {
+                "wrist": {
+                    "type": "opencv",
+                    "index_or_path": 2,
+                    "height": 480,
+                    "width": 640,
+                    "fps": 30,
+                    "fourcc": "MJPG"
+                }
+            }
+        },
+        "teleop": {
+            "type": "so101_leader",
+            "port": "/dev/so101_leader",
+            "id": "my_arm",
+            "use_degrees": true
+        },
+        "processor": {
+            "control_mode": "leader",
+            "max_gripper_pos": 40,
+            "observation": {
+                "display_cameras": true,
+                "add_ee_pose_to_observation": false
+            },
+            "image_preprocessing": {
+                "crop_params_dict": null,
+                "resize_size": [128, 128]
+            },
+            "gripper": {
+                "use_gripper": true,
+                "gripper_penalty": 0.0
+            },
+            "reset": {
+                "fixed_reset_joint_positions": null,
+                "reset_time_s": 2.5,
+                "control_time_s": 60,
+                "terminate_on_success": true
+            },
+            "inverse_kinematics": {
+                "urdf_path": "models/SO101/so101_new_calib.urdf",
+                "target_frame_name": "gripper_frame_link",
+                "end_effector_bounds": null,
+                "end_effector_step_sizes": {
+                    "x": 0.02,
+                    "y": 0.02,
+                    "z": 0.02
+                }
+            }
+        }
+    },
+    "dataset": {
+        "repo_id": "ostapkhm/conveyor_hilserl_test",
+        "root": null,
+        "task": "pick from conveyor",
+        "num_episodes_to_record": 5,
+        "replay_episode": null,
+        "push_to_hub": false
+    },
+    "mode": null,
+    "device": "cpu"
+}
