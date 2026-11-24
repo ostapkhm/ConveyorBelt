@@ -12,6 +12,7 @@ Run from the repo root:
 import json
 import time
 from pathlib import Path
+import functools
 
 import numpy as np
 
@@ -171,7 +172,14 @@ def make_processors(env, teleop_device, cfg, device="cpu"):
     if cfg.processor.control_mode == "leader":
         insert_leader_follower_step(action_proc, teleop_device, env, cfg)
     
-    insert_ik_guard_step(action_proc, cfg)
+    kin = next(s for s in action_proc.steps if isinstance(s, EEReferenceAndDelta)).kinematics
+    kin.robot.set_velocity_limits(np.deg2rad(80.0))
+    kin.solver.enable_velocity_limits(True)
+    kin.solver.dt = 1.0 / cfg.fps
+    kin.inverse_kinematics = functools.partial(kin.inverse_kinematics, max_iters=1)
+
+    # insert_ik_guard_step(action_proc, cfg)
+    
     if DEBUG:
         kin = next(s for s in action_proc.steps if isinstance(s, EEReferenceAndDelta)).kinematics
         action_proc.register_after_step_hook(TickLogger(action_proc, kin, list(env.robot.bus.motors)))
