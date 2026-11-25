@@ -11,6 +11,8 @@ from lerobot.teleoperators.utils import TeleopEvents
 from lerobot.processor.hil_processor import TELEOP_ACTION_KEY
 from lerobot.processor.pipeline import ProcessorStep, ProcessorStepRegistry
 
+from roll import RollState
+
 if TYPE_CHECKING:
     from lerobot.model.kinematics import RobotKinematics
     from lerobot.teleoperators.teleoperator import Teleoperator
@@ -56,7 +58,11 @@ class LeaderFollowerProcessorStep(ProcessorStep):
     grip_close_below: float = 8.0
     grip_open_above: float = 15.0
     _offset: np.ndarray | None = field(default=None, init=False, repr=False)  # follower_ee - leader_ee at grab
-    _grip_class: int = field(default=GRIPPER_STAY, init=False, repr=False)  # last gripper intent
+    _grip_class: int = field(default=GRIPPER_STAY, init=False, repr=False)
+    roll_state: "RollState | None" = None
+    roll_joint: str = "wrist_roll"
+    _leader_roll0: float | None = field(default=None, init=False, repr=False)
+    _follower_roll0: float | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self):
         if not self.grip_close_below < self.grip_open_above:
@@ -67,6 +73,26 @@ class LeaderFollowerProcessorStep(ProcessorStep):
 
     def _ee(self, q: np.ndarray) -> np.ndarray:
         return self.kinematics.forward_kinematics(q)[:3, 3]
+
+    @staticmethod
+    def _wrap180(x):
+        return (x + 180.0) % 360.0 - 180.0
+
+    def _droll(self, leader, observation):
+        self.roll_state.ensure(observation)
+        leader_roll = leader[self.motor_names.index(self.roll_joint)]
+
+        if self._leader_roll0 is None:
+            self._leader_roll0 = leader_roll
+            self._leader_roll_prev = leader_roll
+            self._leader_twist = 0.0
+            self._follower_roll0 = self.roll_state.roll
+        else:
+            self._leader_twist += self._wrap180(leader_roll - self._leader_roll_prev)
+            self._leader_roll_prev = leader_roll
+
+        desired = self._follower_roll0 + self._leader_twist
+        return float(np.clip((desired - self.roll_state.roll) / self.roll_state.step_deg, -1, 1))
 
     @staticmethod
     def _reference(complementary: dict, follower: np.ndarray) -> np.ndarray:
@@ -127,6 +153,8 @@ class LeaderFollowerProcessorStep(ProcessorStep):
         if not info.get(TeleopEvents.IS_INTERVENTION, False):
             self._offset = None
             self._grip_class = GRIPPER_STAY
+            self._leader_roll0 = self._follower_roll0 = self._leader_prev = None
+            self._leader_twist = 0.0
             self.leader_device.follow(follower_pos)
             return new_transition
 
@@ -138,9 +166,10 @@ class LeaderFollowerProcessorStep(ProcessorStep):
         if self._offset is None:
             self._offset = self._ee(ref) - self._ee(leader)
 
-        complementary[TELEOP_ACTION_KEY] = torch.from_numpy(
-            self.ee_action_leader_relative(leader, ref, self._offset)
-        )
+        action = self.ee_action_leader_relative(leader, ref, self._offset)
+        if self.roll_state is not None:
+            action = np.insert(action, 3, self._droll(leader, follower_pos)).astype(np.float32)
+        complementary[TELEOP_ACTION_KEY] = torch.from_numpy(action)
         new_transition[TransitionKey.COMPLEMENTARY_DATA] = complementary
         return new_transition
 
@@ -149,6 +178,9 @@ class LeaderFollowerProcessorStep(ProcessorStep):
         self._offset = None
         self._grip_class = GRIPPER_STAY
         self.leader_device.start_episode()
+        self._leader_roll0 = self._follower_roll0 = self._leader_prev = None
+        self._leader_twist = 0.0
+
 
     def get_config(self) -> dict:
         return {

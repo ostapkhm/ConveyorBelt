@@ -18,13 +18,14 @@ import numpy as np
 
 import lerobot.rl.gym_manipulator as gm
 from lerobot.lerobot_types import TransitionKey
-from lerobot.processor.hil_processor import AddTeleopEventsAsInfoStep
+from lerobot.processor.hil_processor import AddTeleopEventsAsInfoStep, InterventionActionProcessorStep
 from lerobot.robots.so_follower.robot_kinematic_processor import EEReferenceAndDelta
 from lerobot.teleoperators.so_leader.config_so_leader import SOLeaderTeleopConfig
 from lerobot.robots.so_follower.robot_kinematic_processor import InverseKinematicsRLStep
 from lerobot.teleoperators.utils import TeleopEvents as E
 
 from ik_guard_step import IKGuardProcessorStep
+from roll import RollState, install_roll_ik, RollActionStep
 
 from conveyor.safety import workspace_bounds
 from conveyor.scene import build_model
@@ -115,14 +116,19 @@ class TickLogger:
             guard = comp.get("ik_guard")
             if guard is not None:
                 t["ik_guard"] = {k: v if k == "reason" else round(float(v), 6) for k, v in guard.items()}
+        elif step == "RollActionStep":
+            t["roll_cmd"] = comp.get("roll_cmd")
 
         if idx == len(self.steps) - 1:
             self.file.write(json.dumps(t) + "\n")
             self.file.flush()
             reason = (t.get("ik_guard") or {}).get("reason")
+            roll_cmd = t.get("roll_cmd")
+            roll_meas = (t.get("follower_q") or [None] * 5)[4]  # measured wrist_roll (deg)
             print(
                 f"int={t.get('intervening')!s:5} exec={t.get('executed')} "
                 f"f_ee={t.get('follower_ee')} l_ee={t.get('leader_ee')} tgt={t.get('ee_clipped')}"
+                + (f" roll cmd={roll_cmd:.1f} meas={roll_meas}" if roll_cmd is not None else "")
                 + (f"  HOLD({reason})" if reason else "")
             )
 
@@ -134,7 +140,7 @@ def make_teleoperator_from_config(cfg):
     return _orig_make_teleoperator_from_config(cfg)
 
 
-def insert_leader_follower_step(action_proc, teleop_device, env, cfg) -> None:
+def insert_leader_follower_step(action_proc, teleop_device, env, cfg, roll_state) -> None:
     """Put LeaderFollowerProcessorStep right after AddTeleopEventsAsInfoStep."""
     steps = action_proc.steps
     ee_ref = next(s for s in steps if isinstance(s, EEReferenceAndDelta))
@@ -145,19 +151,18 @@ def insert_leader_follower_step(action_proc, teleop_device, env, cfg) -> None:
         kinematics=ee_ref.kinematics,
         end_effector_step_sizes=np.array([sizes[k] for k in "xyz"], dtype=float),
         use_gripper=cfg.processor.gripper.use_gripper if cfg.processor.gripper is not None else False,
+        roll_state=roll_state
     )
     i = next(i for i, s in enumerate(steps) if isinstance(s, AddTeleopEventsAsInfoStep))
     steps.insert(i + 1, step)
 
 
-def insert_ik_guard_step(action_proc, cfg):
+def insert_roll_action_step(action_proc, cfg, state):
     steps = action_proc.steps
-    sizes = cfg.processor.inverse_kinematics.end_effector_step_sizes
+    use_gripper = cfg.processor.gripper.use_gripper if cfg.processor.gripper is not None else False
+    i = next(i for i, s in enumerate(action_proc.steps) if isinstance(s, InterventionActionProcessorStep))
+    steps.insert(i + 1, RollActionStep(state=state, use_gripper=use_gripper))
 
-    i = next(i for i, s in enumerate(steps) if isinstance(s, InverseKinematicsRLStep))
-    steps[i] = IKGuardProcessorStep(inner=steps[i], 
-                                    step_sizes=np.array([sizes[k] for k in "xyz"], dtype=float))
- 
 
 RUNTIME = {}
 
@@ -169,16 +174,20 @@ def make_processors(env, teleop_device, cfg, device="cpu"):
     RUNTIME["env"] = env
     RUNTIME["teleop"] = teleop_device
 
-    if cfg.processor.control_mode == "leader":
-        insert_leader_follower_step(action_proc, teleop_device, env, cfg)
+    roll_state = RollState()
+    RUNTIME["roll_state"] = roll_state
     
+    if cfg.processor.control_mode == "leader":
+        insert_leader_follower_step(action_proc, teleop_device, env, cfg, roll_state)
+
     kin = next(s for s in action_proc.steps if isinstance(s, EEReferenceAndDelta)).kinematics
     kin.robot.set_velocity_limits(np.deg2rad(80.0))
     kin.solver.enable_velocity_limits(True)
     kin.solver.dt = 1.0 / cfg.fps
     kin.inverse_kinematics = functools.partial(kin.inverse_kinematics, max_iters=1)
-
-    # insert_ik_guard_step(action_proc, cfg)
+    
+    install_roll_ik(kin, roll_state)
+    insert_roll_action_step(action_proc, cfg, roll_state)
     
     if DEBUG:
         kin = next(s for s in action_proc.steps if isinstance(s, EEReferenceAndDelta)).kinematics
