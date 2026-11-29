@@ -173,3 +173,9 @@ class SOLeaderFollower(SOLeader):
     def disconnect(self) -> None:
         self.keyboard_events.stop()
         super().disconnect()
+
+    @property
+    def action_features(self) -> dict:
+        # Dataset spec of the action HIL-SERL records, not what get_action() returns (leader joints).
+        return {"dtype": "float32", "shape": (5,),
+                "names": ["delta_x", "delta_y", "delta_z", "delta_roll", "gripper"]}

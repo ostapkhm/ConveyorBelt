@@ -10,9 +10,9 @@ from lerobot.processor.pipeline import ProcessorStep, ProcessorStepRegistry
 @dataclass
 class RollState:
     roll: float | None = None
-    step_deg: float = 3.0
-    lo: float = -180.0
-    hi: float = 180.0
+    step_deg: float = 5.0
+    lo: float = -160.0
+    hi: float = 160.0
 
     def ensure(self, observation):
         if self.roll is None:

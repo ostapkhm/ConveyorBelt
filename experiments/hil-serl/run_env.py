@@ -26,9 +26,10 @@ from lerobot.teleoperators.utils import TeleopEvents as E
 
 from ik_guard_step import IKGuardProcessorStep
 from roll import RollState, install_roll_ik, RollActionStep
+from padding_5dstep import Padding5DProcessorStep
 
 from conveyor.safety import workspace_bounds
-from conveyor.scene import build_model
+from conveyor.test_scene import build_model
 from leader_follower import SOLeaderFollower
 from leader_follower_step import LeaderFollowerProcessorStep
 
@@ -163,6 +164,12 @@ def insert_roll_action_step(action_proc, cfg, state):
     i = next(i for i, s in enumerate(action_proc.steps) if isinstance(s, InterventionActionProcessorStep))
     steps.insert(i + 1, RollActionStep(state=state, use_gripper=use_gripper))
 
+def insert_5d_padding(action_proc, cfg):
+    steps = action_proc.steps
+    use_gripper = cfg.processor.gripper.use_gripper if cfg.processor.gripper is not None else False
+
+    i = next(i for i, s in enumerate(action_proc.steps) if isinstance(s, InterventionActionProcessorStep))
+    steps.insert(i, Padding5DProcessorStep(use_gripper=use_gripper))
 
 RUNTIME = {}
 
@@ -185,9 +192,12 @@ def make_processors(env, teleop_device, cfg, device="cpu"):
     kin.solver.enable_velocity_limits(True)
     kin.solver.dt = 1.0 / cfg.fps
     kin.inverse_kinematics = functools.partial(kin.inverse_kinematics, max_iters=1)
+
     
     install_roll_ik(kin, roll_state)
     insert_roll_action_step(action_proc, cfg, roll_state)
+
+    insert_5d_padding(action_proc, cfg)
     
     if DEBUG:
         kin = next(s for s in action_proc.steps if isinstance(s, EEReferenceAndDelta)).kinematics
