@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Generated using onshape-to-robot -->
 <!-- Onshape https://cad.onshape.com/documents/7715cc284bb430fe6dab4ffd/w/4fd0791b683777b02f8d975a/e/826c553ede3b7592eb9ca800 -->
+<!-- Modified by Ostap Khomenko: added the wrist camera mount to gripper_link (visual meshes and two
+     collision boxes), the same geometry and placement as in so101_new_calib.xml.
+     The mount meshes (assets/cam_mount_bracket.stl, assets/cam_mount_camera.stl) are original work (MIT, see the repo root LICENSE). -->
 <robot name="so101_new_calib">
 
   <!-- Materials -->
@@ -9,6 +12,13 @@
   </material>
   <material name="sts3215">
     <color rgba="0.1 0.1 0.1 1.0"/>
+  </material>
+  <!-- Wrist camera mount materials (added, as in so101_new_calib.xml) -->
+  <material name="cam_mount_bracket">
+    <color rgba="0.25 0.75 0.85 1.0"/>
+  </material>
+  <material name="cam_mount_camera">
+    <color rgba="0.08 0.08 0.08 1.0"/>
   </material>
 
   <!-- Link base -->
@@ -285,6 +295,36 @@
       <origin xyz="8.32667e-17 -0.000218214 0.000949706" rpy="-3.14159 -5.55112e-17 0"/>
       <geometry>
         <mesh filename="assets/wrist_roll_follower_so101_v1.stl"/>
+      </geometry>
+    </collision>
+    <!-- Part wrist camera mount (WowRobo), added: same placement as in so101_new_calib.xml.
+         Visual: the mount meshes. Collision: two boxes (MuJoCo half-sizes doubled, quaternions as rpy). -->
+    <visual>
+      <origin xyz="-0.000714278 0.0240206 -0.0231583" rpy="-1.5708 1.5708 0"/>
+      <geometry>
+        <mesh filename="assets/cam_mount_bracket.stl"/>
+      </geometry>
+      <material name="cam_mount_bracket"/>
+    </visual>
+    <visual>
+      <origin xyz="-0.000714278 0.0240206 -0.0231583" rpy="-1.5708 1.5708 0"/>
+      <geometry>
+        <mesh filename="assets/cam_mount_camera.stl"/>
+      </geometry>
+      <material name="cam_mount_camera"/>
+    </visual>
+    <!-- cam_frame_collision (camera body) -->
+    <collision>
+      <origin xyz="-0.000714278 0.0672053 -0.0451976" rpy="0 0.523599 1.5708"/>
+      <geometry>
+        <box size="0.054 0.0505 0.0296"/>
+      </geometry>
+    </collision>
+    <!-- cam_upright_collision (mount upright) -->
+    <collision>
+      <origin xyz="-0.000714278 0.0355206 -0.0246583" rpy="-1.5708 1.5708 0"/>
+      <geometry>
+        <box size="0.021 0.03 0.029"/>
       </geometry>
     </collision>
   </link>

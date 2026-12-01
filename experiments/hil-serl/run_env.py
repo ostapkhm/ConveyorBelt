@@ -15,6 +15,7 @@ from pathlib import Path
 import functools
 
 import numpy as np
+import pinocchio as pin
 
 import lerobot.rl.gym_manipulator as gm
 from lerobot.lerobot_types import TransitionKey
@@ -23,6 +24,8 @@ from lerobot.robots.so_follower.robot_kinematic_processor import EEReferenceAndD
 from lerobot.teleoperators.so_leader.config_so_leader import SOLeaderTeleopConfig
 from lerobot.robots.so_follower.robot_kinematic_processor import InverseKinematicsRLStep
 from lerobot.teleoperators.utils import TeleopEvents as E
+from lerobot.robots.so_follower.robot_kinematic_processor import EEBoundsAndSafety
+
 
 from ik_guard_step import IKGuardProcessorStep
 from roll import RollState, install_roll_ik, RollActionStep
@@ -178,6 +181,10 @@ def make_processors(env, teleop_device, cfg, device="cpu"):
     print("EE bounds from scene:", cfg.processor.inverse_kinematics.end_effector_bounds)
     env_proc, action_proc = _orig_make_processors(env, teleop_device, cfg, device)
 
+    bounds = next(s for s in action_proc.steps if isinstance(s, EEBoundsAndSafety))
+    bounds.raise_on_jump = False
+    bounds.max_ee_step_m = 0.07
+
     RUNTIME["env"] = env
     RUNTIME["teleop"] = teleop_device
 
@@ -192,6 +199,21 @@ def make_processors(env, teleop_device, cfg, device="cpu"):
     kin.solver.enable_velocity_limits(True)
     kin.solver.dt = 1.0 / cfg.fps
     kin.inverse_kinematics = functools.partial(kin.inverse_kinematics, max_iters=1)
+
+    # adding collision checks for wrist camera
+    cm = kin.robot.collision_model
+    cam = [i for i, g in enumerate(cm.geometryObjects) if g.name in ("gripper_link_2", "gripper_link_3")]
+    targets = ("upper_arm_link", "shoulder_link", "base_link")
+    cm.removeAllCollisionPairs()
+    for c in cam:
+        for j, g in enumerate(cm.geometryObjects):
+            if g.name.rsplit("_", 1)[0] in targets:
+                cm.addCollisionPair(pin.CollisionPair(c, j))
+
+    avoid = kin.solver.add_avoid_self_collisions_constraint()
+
+    # raising weight on soft constraints to avoid camera intersections
+    avoid.configure("self_collisions", "soft", 1e3)
 
     
     install_roll_ik(kin, roll_state)

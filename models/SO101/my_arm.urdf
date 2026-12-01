@@ -8,6 +8,13 @@
   <material name="sts3215">
     <color rgba="0.1 0.1 0.1 1.0" />
   </material>
+  <!-- Wrist camera mount materials (added, as in so101_new_calib.xml) -->
+  <material name="cam_mount_bracket">
+    <color rgba="0.25 0.75 0.85 1.0" />
+  </material>
+  <material name="cam_mount_camera">
+    <color rgba="0.08 0.08 0.08 1.0" />
+  </material>
   <!-- Link base -->
   <link name="base_link">
     <inertial>
@@ -279,6 +286,36 @@
         <mesh filename="assets/wrist_roll_follower_so101_v1.stl" />
       </geometry>
     </collision>
+    <!-- Part wrist camera mount (WowRobo), added: same placement as in so101_new_calib.xml.
+         Visual: the mount meshes. Collision: two boxes (MuJoCo half-sizes doubled, quaternions as rpy). -->
+    <visual>
+      <origin xyz="-0.000714278 0.0240206 -0.0231583" rpy="-1.5708 1.5708 0" />
+      <geometry>
+        <mesh filename="assets/cam_mount_bracket.stl" />
+      </geometry>
+      <material name="cam_mount_bracket" />
+    </visual>
+    <visual>
+      <origin xyz="-0.000714278 0.0240206 -0.0231583" rpy="-1.5708 1.5708 0" />
+      <geometry>
+        <mesh filename="assets/cam_mount_camera.stl" />
+      </geometry>
+      <material name="cam_mount_camera" />
+    </visual>
+    <!-- cam_frame_collision (camera body) -->
+    <collision>
+      <origin xyz="-0.000714278 0.0672053 -0.0451976" rpy="0 0.523599 1.5708" />
+      <geometry>
+        <box size="0.054 0.0505 0.0296" />
+      </geometry>
+    </collision>
+    <!-- cam_upright_collision (mount upright) -->
+    <collision>
+      <origin xyz="-0.000714278 0.0355206 -0.0246583" rpy="-1.5708 1.5708 0" />
+      <geometry>
+        <box size="0.021 0.03 0.029" />
+      </geometry>
+    </collision>
   </link>
   <!-- Gripper frame (dummy link + fixed joint) -->
   <link name="gripper_frame_link">
@@ -341,7 +378,7 @@
     <parent link="wrist_link" />
     <child link="gripper_link" />
     <axis xyz="0 0 1" />
-    <limit effort="10" velocity="10" lower="-2.77989855" upper="2.80516145" />
+    <limit effort="10" velocity="10" lower="-2.97799201" upper="2.97799201" />
   </joint>
   <transmission name="wrist_roll_trans">
     <type>transmission_interface/SimpleTransmission</type>
@@ -359,7 +396,7 @@
     <parent link="lower_arm_link" />
     <child link="wrist_link" />
     <axis xyz="0 0 1" />
-    <limit effort="10" velocity="10" lower="-1.62201145" upper="1.69410855" />
+    <limit effort="10" velocity="10" lower="-1.8057445" upper="1.8057445" />
   </joint>
   <transmission name="wrist_flex_trans">
     <type>transmission_interface/SimpleTransmission</type>
@@ -378,7 +415,7 @@
     <parent link="upper_arm_link" />
     <child link="lower_arm_link" />
     <axis xyz="0 0 1" />
-    <limit effort="10" velocity="10" lower="-1.58568931" upper="1.79431069" />
+    <limit effort="10" velocity="10" lower="-1.73593133" upper="1.73593133" />
   </joint>
   <transmission name="elbow_flex_trans">
     <type>transmission_interface/SimpleTransmission</type>
@@ -396,7 +433,7 @@
     <parent link="shoulder_link" />
     <child link="upper_arm_link" />
     <axis xyz="0 0 1" />
-    <limit effort="10" velocity="10" lower="-1.68473776" upper="1.80592224" />
+    <limit effort="10" velocity="10" lower="-1.83489725" upper="1.83489725" />
   </joint>
   <transmission name="shoulder_lift_trans">
     <type>transmission_interface/SimpleTransmission</type>
@@ -414,7 +451,7 @@
     <parent link="base_link" />
     <child link="shoulder_link" />
     <axis xyz="0 0 1" />
-    <limit effort="10" velocity="10" lower="-1.98812215" upper="1.85159785" />
+    <limit effort="10" velocity="10" lower="-2.09266895" upper="2.09266895" />
   </joint>
   <transmission name="shoulder_pan_trans">
     <type>transmission_interface/SimpleTransmission</type>

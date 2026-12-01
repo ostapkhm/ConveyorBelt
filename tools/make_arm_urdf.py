@@ -8,7 +8,8 @@ from the arm-straight-out pose (zero_ticks.json). They differ by a constant per 
 For each arm joint this script
   - rotates the joint <origin> by c about the joint axis, since
     origin * Rot(axis, q_lerobot + c) = [origin * Rot(axis, c)] * Rot(axis, q_lerobot);
-  - sets the joint limits to this arm's calibration range.
+  - sets the joint limits to this arm's calibration range plus --margin-deg (default 1 deg);
+    --urdf-limits keeps the original URDF limits instead (shifted by -c).
 The gripper, the geometry and the original URDF stay untouched.
 
 Re-run after lerobot-calibrate or after re-recording zero_ticks.json, from the repo root:
@@ -38,6 +39,25 @@ def offsets_rad(calibration: dict) -> dict:
         mid = (calibration[j]["range_min"] + calibration[j]["range_max"]) / 2  # ticks where LeRobot reads 0
         # angle from the URDF zero pose to LeRobot's 0, measured in URDF angle (ticks -> rad)
         out[j] = (mid - zero[j]) * h.RAD_PER_TICK
+    return out
+
+
+def calibration_limits_rad(calibration: dict, margin_deg: float) -> dict:
+    """This arm's real joint range [rad] in the new URDF's angle (= LeRobot degrees), widened by margin_deg.
+
+    The original URDF limits are generic and 1-5 deg narrower than the real range at one end. With
+    differential IK the hard limit q + dq in [lower, upper] is infeasible whenever the arm starts
+    outside it. The calibration sweep is what the
+    arm can physically reach, and LeRobot writes it into the motors' position-limit registers, so
+    the margin cannot drive past a stop.
+    """
+    margin = np.deg2rad(margin_deg)
+    out = {}
+    for j in ARM:
+        lo, hi = calibration[j]["range_min"], calibration[j]["range_max"]
+        mid = (lo + hi) / 2
+        to_rad = lambda t: np.deg2rad((t - mid) * 360 / 4095)  # LeRobot MotorNormMode.DEGREES
+        out[j] = (to_rad(lo) - margin, to_rad(hi) + margin)
     return out
 
 
@@ -73,7 +93,7 @@ def shift_joint(joint: ET.Element, c: float, limits: tuple | None = None) -> Non
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--robot-id", default="my_arm")
-    ap.add_argument("--out", default="models/SO101/my_arm.urdf")  # same dir: mesh paths are relative
+    ap.add_argument("--out", default="models/SO101/my_arm.urdf")
     ap.add_argument("--urdf-limits", action="store_true",
                     help="keep the original URDF limits (shifted by c) instead of the calibration range")
     ap.add_argument("--margin-deg", type=float, default=1.0, help="widen the calibration range by this")
@@ -81,7 +101,7 @@ def main():
 
     calibration = json.loads((CAL_DIR / f"{args.robot_id}.json").read_text())
     c = offsets_rad(calibration)
-    limits = None
+    limits = None if args.urdf_limits else calibration_limits_rad(calibration, args.margin_deg)
 
     tree = ET.parse(SRC, parser=ET.XMLParser(target=ET.TreeBuilder(insert_comments=True)))
     root = tree.getroot()

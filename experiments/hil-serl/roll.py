@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 import numpy as np
 import torch
+import logging
 
 from lerobot.configs import PipelineFeatureType, PolicyFeature
 from lerobot.lerobot_types import TransitionKey
@@ -25,25 +26,60 @@ class RollState:
         self.roll = None
 
 
-def install_roll_ik(kin, state, roll_joint="wrist_roll"):
-    """Mask the roll joint in the IK and seed it from state.roll. Call once, after the differential-IK setup."""
+def install_roll_ik(kin, state, roll_joint="wrist_roll", collision_margin=0.005):
+    """Mask the roll joint in the IK and seed it from state.roll. Call once, after the differential-IK setup.
+
+    The roll is pinned outside the QP, so placo's self-collision constraint (if enabled) cannot stop a
+    roll step: it only constrains the joints it solves for. Each new roll is therefore checked first
+    against the robot's collision pairs (kin.robot.collision_model); a step that brings any pair closer
+    than collision_margin [m] is refused (unless it moves away from an existing contact), and
+    state.roll is set back to the held wrist so the command cannot run away from the real roll.
+    """
 
     if getattr(kin, "_roll_ik_installed", False):
         return
-    
+
     kin._roll_ik_installed = True
     kin.solver.mask_dof(roll_joint)
     idx = kin.joint_names.index(roll_joint)
     orig = kin.inverse_kinematics
 
+    def min_distance(q):
+        """Smallest distance [m] over the configured collision pairs at q (LeRobot degrees); inf if none."""
+        if len(kin.robot.collision_model.collisionPairs) == 0:
+            return np.inf
+        for name, v in zip(kin.joint_names, q):
+            kin.robot.set_joint(name, float(np.deg2rad(v)))
+        kin.robot.update_kinematics()
+        return min(d.min_distance for d in kin.robot.distances())
+
+    def roll_allowed(q_new, q_prev):
+        d_new = min_distance(q_new)
+        return d_new >= collision_margin or d_new > min_distance(q_prev)
+
     def ik(current_joint_pos, desired_ee_pose, *args, **kwargs):
-        q = np.array(current_joint_pos, dtype=float)
+        q_prev = np.array(current_joint_pos, dtype=float)
+        q = q_prev.copy()
         if state.roll is not None:
             q[idx] = state.roll
+            if q[idx] != q_prev[idx] and not roll_allowed(q, q_prev):
+                logging.warning("roll %.1f refused: wrist camera would collide, holding %.1f", q[idx], q_prev[idx])
+                q[idx] = q_prev[idx]
+                state.roll = float(q_prev[idx])
         T = np.array(desired_ee_pose, dtype=float)
         T[:3, :3] = kin.forward_kinematics(q)[:3, :3]
-        out = orig(q, T, *args, **kwargs)
-        out[idx] = q[idx]
+
+        try:
+            out = orig(q, T, *args, **kwargs)
+            out[idx] = q[idx]
+
+        except RuntimeError as e:
+            if "Infeasible" not in str(e):
+                raise
+            logging.warning("IK infeasible, holding (roll %.1f)", q_prev[idx])
+            out = q_prev
+            state.roll = float(out[idx])
+
         return out
 
     kin.inverse_kinematics = ik
