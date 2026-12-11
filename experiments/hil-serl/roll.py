@@ -11,7 +11,7 @@ from lerobot.processor.pipeline import ProcessorStep, ProcessorStepRegistry
 @dataclass
 class RollState:
     roll: float | None = None
-    step_deg: float = 5.0
+    step_deg: float = 10.0
     lo: float = -160.0
     hi: float = 160.0
 

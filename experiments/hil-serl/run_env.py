@@ -25,9 +25,8 @@ from lerobot.teleoperators.so_leader.config_so_leader import SOLeaderTeleopConfi
 from lerobot.robots.so_follower.robot_kinematic_processor import InverseKinematicsRLStep
 from lerobot.teleoperators.utils import TeleopEvents as E
 from lerobot.robots.so_follower.robot_kinematic_processor import EEBoundsAndSafety
+from lerobot.utils.robot_utils import precise_sleep
 
-
-from ik_guard_step import IKGuardProcessorStep
 from roll import RollState, install_roll_ik, RollActionStep
 from padding_5dstep import Padding5DProcessorStep
 
@@ -38,11 +37,12 @@ from leader_follower_step import LeaderFollowerProcessorStep
 
 MODEL = build_model()
 DEBUG = True
-SIM_VIEW = True
+SIM_VIEW = False
 LOG_PATH = Path(__file__).resolve().parent / "debug_ticks.jsonl"
 
 _orig_make_processors = gm.make_processors
 _orig_make_teleoperator_from_config = gm.make_teleoperator_from_config
+_orig_reset_follower_position = gm.reset_follower_position
 
 
 def _r(x, n=4):
@@ -176,6 +176,33 @@ def insert_5d_padding(action_proc, cfg):
 
 RUNTIME = {}
 
+RESET_STEPS, RESET_DT = 50, 0.015
+
+def reset_follower_position(robot_arm, target_position):
+    """Replaces gm.reset_follower_position: moves the follower AND the leader to the reset pose together.
+
+    LeRobot calls it from RobotEnv.reset() as reset_follower_position(self.robot, reset_pose):
+      robot_arm        the follower robot (env.robot)
+      target_position  fixed_reset_joint_positions, follower motor order, LeRobot units
+    The leader is not passed in, so it comes from RUNTIME (set in make_processors).
+    """
+    leader = RUNTIME.get("teleop")
+    if not isinstance(leader, SOLeaderFollower): # gamepad, keyboard, offline fakes: unchanged
+        return _orig_reset_follower_position(robot_arm, target_position)
+
+    leader.start_episode()
+    leader.clear_events()
+
+    names = list(robot_arm.bus.motors)
+    target = dict(zip(names, np.asarray(target_position, dtype=float)))
+    f0 = robot_arm.bus.sync_read("Present_Position")
+    l0 = leader.bus.sync_read("Present_Position")
+
+    for a in np.linspace(0.0, 1.0, RESET_STEPS):
+        robot_arm.bus.sync_write("Goal_Position", {m: (1 - a) * f0[m] + a * target[m] for m in names})
+        leader.bus.sync_write("Goal_Position", {m: (1 - a) * l0[m] + a * target[m] for m in names})
+        precise_sleep(RESET_DT)
+
 def make_processors(env, teleop_device, cfg, device="cpu"):
     cfg.processor.inverse_kinematics.end_effector_bounds = workspace_bounds(MODEL)
     print("EE bounds from scene:", cfg.processor.inverse_kinematics.end_effector_bounds)
@@ -183,7 +210,7 @@ def make_processors(env, teleop_device, cfg, device="cpu"):
 
     bounds = next(s for s in action_proc.steps if isinstance(s, EEBoundsAndSafety))
     bounds.raise_on_jump = False
-    bounds.max_ee_step_m = 0.07
+    bounds.max_ee_step_m = 0.1
 
     RUNTIME["env"] = env
     RUNTIME["teleop"] = teleop_device
@@ -255,6 +282,7 @@ def shutdown():
 
 gm.make_processors = make_processors
 gm.make_teleoperator_from_config = make_teleoperator_from_config
+gm.reset_follower_position = reset_follower_position
 
 if __name__ == "__main__":
     try:

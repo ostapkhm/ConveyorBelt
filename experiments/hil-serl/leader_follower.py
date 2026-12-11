@@ -76,6 +76,10 @@ class KeyboardEvents:
                 E.TERMINATE_EPISODE: bool(p),
             }
 
+    def clear(self):
+        """Drop pending one-shot keys (s / Esc / r)."""
+        with self._lock:
+            self._pending.clear()
 
 
 class SOLeaderFollower(SOLeader):
@@ -133,6 +137,9 @@ class SOLeaderFollower(SOLeader):
         # print("  - Press ESC to end episode as failure")
         # print("  - Press 'r' to re-record episode")
     
+    def clear_events(self) -> None:
+        """Drop s / Esc pressed after the previous episode ended (double press, press after timeout)."""
+        self.keyboard_events.clear()
 
     @property
     def is_intervening(self) -> bool:
@@ -154,8 +161,9 @@ class SOLeaderFollower(SOLeader):
         """
         self.keyboard_events.intervening = False 
         self._intervening = False
+        self.clear_events()
         self._start_mimic()
-
+    
     def _set_mode(self, intervening: bool) -> None:
         if intervening == self._intervening:
             return

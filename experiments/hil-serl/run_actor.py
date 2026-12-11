@@ -1,0 +1,17 @@
+import run_env
+from lerobot.rl import actor
+
+
+actor.make_processors = run_env.make_processors
+run_env.DEBUG = False
+run_env.SIM_VIEW = False
+
+
+def main():
+    try:
+        actor.actor_cli()
+    finally:
+        run_env.shutdown()
+
+if __name__ == "__main__":
+    main()
