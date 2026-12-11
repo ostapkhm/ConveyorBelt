@@ -227,21 +227,30 @@ def make_processors(env, teleop_device, cfg, device="cpu"):
     kin.solver.dt = 1.0 / cfg.fps
     kin.inverse_kinematics = functools.partial(kin.inverse_kinematics, max_iters=1)
 
-    # adding collision checks for wrist camera
+    # adding collision checks (convex hulls) for wrist camera and gripper
     cm = kin.robot.collision_model
-    cam = [i for i, g in enumerate(cm.geometryObjects) if g.name in ("gripper_link_2", "gripper_link_3")]
-    targets = ("upper_arm_link", "shoulder_link", "base_link")
-    cm.removeAllCollisionPairs()
-    for c in cam:
-        for j, g in enumerate(cm.geometryObjects):
-            if g.name.rsplit("_", 1)[0] in targets:
-                cm.addCollisionPair(pin.CollisionPair(c, j))
+    for g in cm.geometryObjects:
+        if hasattr(g.geometry, "buildConvexHull"):
+            g.geometry.buildConvexHull(True, "Qt")
+            g.geometry = g.geometry.convex
 
+    link_of = lambda g: g.name.rsplit("_", 1)[0]
+    gripper = ("gripper_link", "moving_jaw_so101_v1_link")
+    targets = ("upper_arm_link", "shoulder_link", "base_link")
+
+    cm.removeAllCollisionPairs()
+    for i, a in enumerate(cm.geometryObjects):
+        if link_of(a) not in gripper:
+            continue
+        for j, b in enumerate(cm.geometryObjects):
+            if link_of(b) in targets:
+                cm.addCollisionPair(pin.CollisionPair(i, j))
+
+    kin.solver.mask_dof("gripper")
     avoid = kin.solver.add_avoid_self_collisions_constraint()
 
-    # raising weight on soft constraints to avoid camera intersections
+    # raising weight on soft constraints to avoid intersections
     avoid.configure("self_collisions", "soft", 1e3)
-
     
     install_roll_ik(kin, roll_state)
     insert_roll_action_step(action_proc, cfg, roll_state)
