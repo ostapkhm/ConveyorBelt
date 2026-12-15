@@ -85,11 +85,11 @@ class KeyboardEvents:
 class SOLeaderFollower(SOLeader):
     """
     Extended SOLeader that can be used both for leading (human control)
-    and following (mimicing).
+    and following (mimicking).
 
     There are two modes:
     1) Leading: Human controls the leader to provide follower's position (torque disabled)
-    2) Following: Leader is mimicing the follower's position (torque enabled)
+    2) Following: Leader is mimicking the follower's position (torque enabled)
     """
 
     def __init__(self, config):

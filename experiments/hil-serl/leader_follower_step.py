@@ -11,8 +11,6 @@ from lerobot.teleoperators.utils import TeleopEvents
 from lerobot.processor.hil_processor import TELEOP_ACTION_KEY
 from lerobot.processor.pipeline import ProcessorStep, ProcessorStepRegistry
 
-from roll import RollState
-
 if TYPE_CHECKING:
     from lerobot.model.kinematics import RobotKinematics
     from lerobot.teleoperators.teleoperator import Teleoperator
@@ -29,7 +27,7 @@ class LeaderFollowerProcessorStep(ProcessorStep):
     """
     Processor for leader-follower teleoperation step.
     1) When not intervening the leader mimics the follower (`leader_device.follow`).
-    2) When does interviene - replaces `complementary_data["teleop_action"]` with an EE-delta
+    2) When intervening, replaces `complementary_data["teleop_action"]` with an EE-delta
        action tensor (substitutes policy actions in later steps).
 
     Attributes:
@@ -38,12 +36,18 @@ class LeaderFollowerProcessorStep(ProcessorStep):
         kinematics: FK solver for the arm (joint positions in degrees).
         end_effector_step_sizes: Max EE step per action in metres, shape (3,) for x, y, z.
         use_gripper: Append the discrete gripper class to the action.
+        use_roll: Insert the wrist roll delta at index 3 (5-D action [dx, dy, dz, droll, gripper]).
+        roll_joint: Name of the wrist roll joint in `motor_names`.
+        roll_step_deg: Roll per tick at droll = 1; must match the IK step's `roll_step_deg`.
         grip_close_below: Leader gripper (0-100) below this -> close.
         grip_open_above: Leader gripper (0-100) above this -> open.
 
     Clutch: on the first intervening tick the EE mismatch between the arms (leader tracking
     error, calibration, sag) is stored as `_offset` and subtracted afterwards, so the
     follower follows the leader's motion since the grab, never its absolute pose.
+
+    Roll: on the grab the follower's roll is stored; afterwards the leader's twist since the grab
+    (unwrapped) is added to it, and droll = (desired - follower roll) / roll_step_deg, clipped to ±1.
 
     Gripper: the leader's opening is mapped to an intent with hysteresis, not compared with
     the follower. Closed leader -> CLOSE on every tick (keeps squeezing an object), open
@@ -55,14 +59,16 @@ class LeaderFollowerProcessorStep(ProcessorStep):
     kinematics: "RobotKinematics"
     end_effector_step_sizes: np.ndarray
     use_gripper: bool = True
+    use_roll: bool = False
+    roll_joint: str = "wrist_roll"
+    roll_step_deg: float = 10.0
     grip_close_below: float = 8.0
-    grip_open_above: float = 15.0
+    grip_open_above: float = 25.0
     _offset: np.ndarray | None = field(default=None, init=False, repr=False)  # follower_ee - leader_ee at grab
     _grip_class: int = field(default=GRIPPER_STAY, init=False, repr=False)
-    roll_state: "RollState | None" = None
-    roll_joint: str = "wrist_roll"
-    _leader_roll0: float | None = field(default=None, init=False, repr=False)
-    _follower_roll0: float | None = field(default=None, init=False, repr=False)
+    _follower_roll0: float | None = field(default=None, init=False, repr=False)  # follower roll at grab
+    _leader_roll_prev: float | None = field(default=None, init=False, repr=False)  # None = not grabbed yet
+    _leader_twist: float = field(default=0.0, init=False, repr=False)  # leader roll since grab, unwrapped
 
     def __post_init__(self):
         if not self.grip_close_below < self.grip_open_above:
@@ -78,21 +84,18 @@ class LeaderFollowerProcessorStep(ProcessorStep):
     def _wrap180(x):
         return (x + 180.0) % 360.0 - 180.0
 
-    def _droll(self, leader, observation):
-        self.roll_state.ensure(observation)
-        leader_roll = leader[self.motor_names.index(self.roll_joint)]
+    def _droll(self, leader, ref):
+        i = self.motor_names.index(self.roll_joint)
+        leader_roll, follower_roll = leader[i], ref[i]
 
-        if self._leader_roll0 is None:
-            self._leader_roll0 = leader_roll
-            self._leader_roll_prev = leader_roll
-            self._leader_twist = 0.0
-            self._follower_roll0 = self.roll_state.roll
+        if self._leader_roll_prev is None:  # grab: the twist counts from here
+            self._follower_roll0 = follower_roll
         else:
             self._leader_twist += self._wrap180(leader_roll - self._leader_roll_prev)
-            self._leader_roll_prev = leader_roll
+        self._leader_roll_prev = leader_roll
 
         desired = self._follower_roll0 + self._leader_twist
-        return float(np.clip((desired - self.roll_state.roll) / self.roll_state.step_deg, -1, 1))
+        return float(np.clip((desired - follower_roll) / self.roll_step_deg, -1, 1))
 
     @staticmethod
     def _reference(complementary: dict, follower: np.ndarray) -> np.ndarray:
@@ -151,10 +154,7 @@ class LeaderFollowerProcessorStep(ProcessorStep):
         info = new_transition.get(TransitionKey.INFO) or {}
 
         if not info.get(TeleopEvents.IS_INTERVENTION, False):
-            self._offset = None
-            self._grip_class = GRIPPER_STAY
-            self._leader_roll0 = self._follower_roll0 = self._leader_prev = None
-            self._leader_twist = 0.0
+            self._release()
             self.leader_device.follow(follower_pos)
             return new_transition
 
@@ -167,26 +167,32 @@ class LeaderFollowerProcessorStep(ProcessorStep):
             self._offset = self._ee(ref) - self._ee(leader)
 
         action = self.ee_action_leader_relative(leader, ref, self._offset)
-        if self.roll_state is not None:
-            action = np.insert(action, 3, self._droll(leader, follower_pos)).astype(np.float32)
+        if self.use_roll:
+            action = np.insert(action, 3, self._droll(leader, ref)).astype(np.float32)
         complementary[TELEOP_ACTION_KEY] = torch.from_numpy(action)
         new_transition[TransitionKey.COMPLEMENTARY_DATA] = complementary
         return new_transition
 
-    def reset(self) -> None:
-        """Called by action_processor.reset() at every episode start."""
+    def _release(self) -> None:
+        """Forget the grab: the next intervening tick captures the clutch (position and roll) again."""
         self._offset = None
         self._grip_class = GRIPPER_STAY
-        self.leader_device.start_episode()
-        self._leader_roll0 = self._follower_roll0 = self._leader_prev = None
+        self._follower_roll0 = self._leader_roll_prev = None
         self._leader_twist = 0.0
 
+    def reset(self) -> None:
+        """Called by action_processor.reset() at every episode start."""
+        self._release()
+        self.leader_device.start_episode()
 
     def get_config(self) -> dict:
         return {
             "motor_names": self.motor_names,
             "end_effector_step_sizes": np.asarray(self.end_effector_step_sizes).tolist(),
             "use_gripper": self.use_gripper,
+            "use_roll": self.use_roll,
+            "roll_joint": self.roll_joint,
+            "roll_step_deg": self.roll_step_deg,
             "grip_close_below": self.grip_close_below,
             "grip_open_above": self.grip_open_above,
         }
