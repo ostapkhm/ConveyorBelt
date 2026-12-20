@@ -48,6 +48,8 @@ from lerobot.utils.constants import (
 )
 from tqdm import tqdm
 
+import extended_observation_config  # noqa: F401  (registers "gym_manipulator_extended")
+
 
 def _is_image(key: str) -> bool:
     return key.startswith(OBS_IMAGE)

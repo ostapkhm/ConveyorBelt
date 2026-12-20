@@ -127,15 +127,6 @@ class SOLeaderFollower(SOLeader):
 
         # Start keyboard listener
         self.keyboard_events.start()
-
-        # TODO: use logger.info(f"{self} connected.") instead of print
-        # print("- Leader-Follower Mode:")
-        # print("  - Press SPACE to toggle intervention (leader control)")
-        # print("  - When not intervening, leader follows follower position")
-        # print("  - When intervening, follower follows leader in end-effector space")
-        # print("  - Press 's' to mark episode as success")
-        # print("  - Press ESC to end episode as failure")
-        # print("  - Press 'r' to re-record episode")
     
     def clear_events(self) -> None:
         """Drop s / Esc pressed after the previous episode ended (double press, press after timeout)."""

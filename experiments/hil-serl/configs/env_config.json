@@ -11,7 +11,7 @@
             "cameras": {
                 "side": {
                     "type": "opencv",
-                    "index_or_path": 2,
+                    "index_or_path": "/dev/v4l/by-id/usb-Microsoft_Microsoft_LifeCam_VX-800-video-index0",
                     "height": 480,
                     "width": 640,
                     "fps": 30,
@@ -19,7 +19,7 @@
                 },
                 "wrist": {
                     "type": "opencv",
-                    "index_or_path": 4,
+                    "index_or_path": "/dev/v4l/by-id/usb-Sonix_Technology_Co.__Ltd._USB2.0_CAM1_USB2.0_CAM1-video-index0",
                     "height": 480,
                     "width": 640,
                     "fps": 30,
@@ -38,7 +38,11 @@
             "max_gripper_pos": 40,
             "observation": {
                 "display_cameras": true,
-                "add_ee_pose_to_observation": false
+                "add_joint_positions_to_observation": false,
+                "add_joint_velocity_to_observation": false,
+                "add_ee_pose_to_observation": true,
+                "add_ee_velocity_to_observation": true,
+                "ee_velocity_limits": [0.4, 0.4, 0.4, 1.5, 1.5, 3.0]
             },
             "image_preprocessing": {
                 "crop_params_dict": {"observation.images.side": [0, 30, 480, 480]},

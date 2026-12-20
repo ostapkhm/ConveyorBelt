@@ -38,6 +38,7 @@ class LeaderFollowerProcessorStep(ProcessorStep):
         use_gripper: Append the discrete gripper class to the action.
         use_roll: Insert the wrist roll delta at index 3 (5-D action [dx, dy, dz, droll, gripper]).
         roll_joint: Name of the wrist roll joint in `motor_names`.
+        gripper_joint: Name of the gripper in `motor_names` (taken from the follower, not the IK).
         roll_step_deg: Roll per tick at droll = 1; must match the IK step's `roll_step_deg`.
         grip_close_below: Leader gripper (0-100) below this -> close.
         grip_open_above: Leader gripper (0-100) above this -> open.
@@ -61,6 +62,7 @@ class LeaderFollowerProcessorStep(ProcessorStep):
     use_gripper: bool = True
     use_roll: bool = False
     roll_joint: str = "wrist_roll"
+    gripper_joint: str = "gripper"
     roll_step_deg: float = 10.0
     grip_close_below: float = 8.0
     grip_open_above: float = 25.0
@@ -97,8 +99,7 @@ class LeaderFollowerProcessorStep(ProcessorStep):
         desired = self._follower_roll0 + self._leader_twist
         return float(np.clip((desired - follower_roll) / self.roll_step_deg, -1, 1))
 
-    @staticmethod
-    def _reference(complementary: dict, follower: np.ndarray) -> np.ndarray:
+    def _reference(self, complementary: dict, follower: np.ndarray) -> np.ndarray:
         """Joints the next EE target is built from: the previous IK solution, else the measured follower.
 
         EEReferenceAndDelta (use_ik_solution=True) adds the action to FK(IK_solution), not to the
@@ -108,10 +109,12 @@ class LeaderFollowerProcessorStep(ProcessorStep):
         q = complementary.get("IK_solution")
         if q is None:
             return follower
-        q = np.asarray(q, dtype=float)
-        ref = follower.copy()
-        n = min(len(q), len(follower) - 1)
-        ref[:n] = q[:n]
+        ref = np.array(q, dtype=float)
+        if ref.shape != follower.shape:
+            raise ValueError(f"IK_solution has {len(ref)} joints, expected {len(follower)} ({self.motor_names})")
+        if self.gripper_joint in self.motor_names:
+            g = self.motor_names.index(self.gripper_joint)
+            ref[g] = follower[g]
         return ref
 
     def ee_action_leader_relative(
@@ -192,6 +195,7 @@ class LeaderFollowerProcessorStep(ProcessorStep):
             "use_gripper": self.use_gripper,
             "use_roll": self.use_roll,
             "roll_joint": self.roll_joint,
+            "gripper_joint": self.gripper_joint,
             "roll_step_deg": self.roll_step_deg,
             "grip_close_below": self.grip_close_below,
             "grip_open_above": self.grip_open_above,

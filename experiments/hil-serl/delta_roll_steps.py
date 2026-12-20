@@ -14,187 +14,66 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from dataclasses import dataclass
-
-import torch
-import numpy as np
-
-from lerobot.configs import FeatureType, PipelineFeatureType, PolicyFeature
-from lerobot.lerobot_types import PolicyAction, RobotAction
-
-from lerobot.processor.pipeline import ActionProcessorStep, ProcessorStepRegistry, RobotActionProcessorStep
-
+# Modified from LeRobot (https://github.com/huggingface/lerobot) for ConveyorBelt:
+# wrist roll added to the delta action steps and to InverseKinematicsRLStep.
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+
+import numpy as np
+import torch
 
 from lerobot.configs import FeatureType, PipelineFeatureType, PolicyFeature
 from lerobot.model import RobotKinematics
 from lerobot.processor import (
     EnvTransition,
-    ObservationProcessorStep,
+    MapDeltaActionToRobotActionStep,
+    MapTensorToDeltaActionDictStep,
     ProcessorStep,
     ProcessorStepRegistry,
-    RobotAction,
-    RobotActionProcessorStep,
-    RobotObservation,
     TransitionKey,
 )
 from lerobot.utils.rotation import Rotation
-from collections.abc import Callable
 
 logger = logging.getLogger(__name__)
 
 
 @ProcessorStepRegistry.register("map_tensor_to_delta_action_dict_roll")
 @dataclass
-class MapTensorToDeltaActionDictStep(ActionProcessorStep):
-    """
-    Maps a flat action tensor from a policy to a structured delta action dictionary.
+class RollTensorToDeltaActionDictStep(MapTensorToDeltaActionDictStep):
+    """LeRobot's step for the 5-D action [dx, dy, dz, droll, gripper]."""
 
-    This step is typically used after a policy outputs a continuous action vector.
-    It decomposes the vector into named components for delta movements of the
-    end-effector (x, y, z), optionally the wrist roll delta and the gripper.
-
-    Layout: [dx, dy, dz, (droll if use_roll), (gripper if use_gripper)].
-
-    Attributes:
-        use_gripper: If True, assumes the last element of the tensor is the
-                     gripper action.
-        use_roll: If True, the 4th element is the wrist roll delta and the
-                     gripper moves to the 5th.
-    """
-
-    use_gripper: bool = True
-    use_roll: bool = False
-
-    def action(self, action: PolicyAction) -> RobotAction:
-        if not isinstance(action, torch.Tensor):
-            raise ValueError("Only PolicyAction is supported for this processor")
-
-        if action.dim() > 1:
-            action = action.squeeze(0)
-
-        delta_action = {
-            "delta_x": action[0].item(),
-            "delta_y": action[1].item(),
-            "delta_z": action[2].item(),
-        }
-
-        if self.use_roll:
-            delta_action["delta_roll"] = action[3].item()
-        if self.use_gripper:
-            delta_action["gripper"] = action[4 if self.use_roll else 3].item()
-
-        return delta_action
+    def action(self, action):
+        action = action.squeeze(0) if action.dim() > 1 else action
+        delta = super().action(torch.cat([action[:3], action[4:]]))  # the layout LeRobot expects
+        delta["delta_roll"] = action[3].item()
+        return delta
 
     def transform_features(
         self, features: dict[PipelineFeatureType, dict[str, PolicyFeature]]
     ) -> dict[PipelineFeatureType, dict[str, PolicyFeature]]:
-        for axis in ["x", "y", "z"]:
-            features[PipelineFeatureType.ACTION][f"delta_{axis}"] = PolicyFeature(
-                type=FeatureType.ACTION, shape=(1,)
-            )
-
-        if self.use_roll:
-            features[PipelineFeatureType.ACTION]["delta_roll"] = PolicyFeature(
-                type=FeatureType.ACTION, shape=(1,)
-            )
-
-        if self.use_gripper:
-            features[PipelineFeatureType.ACTION]["gripper"] = PolicyFeature(
-                type=FeatureType.ACTION, shape=(1,)
-            )
+        features = super().transform_features(features)
+        features[PipelineFeatureType.ACTION]["delta_roll"] = PolicyFeature(type=FeatureType.ACTION, shape=(1,))
         return features
-
 
 @ProcessorStepRegistry.register("map_delta_action_to_robot_action_roll")
 @dataclass
-class MapDeltaActionToRobotActionStep(RobotActionProcessorStep):
-    """
-    Maps delta actions from teleoperators to robot target actions for inverse kinematics.
+class RollDeltaActionToRobotActionStep(MapDeltaActionToRobotActionStep):
+    """LeRobot's step, which also passes delta_roll on as roll_vel."""
 
-    This step converts a dictionary of delta movements (e.g., from a gamepad)
-    into a target action format that includes an "enabled" flag and target
-    end-effector positions. It also handles scaling and noise filtering.
-
-    Attributes:
-        position_scale: A factor to scale the delta position inputs.
-        noise_threshold: The magnitude below which delta inputs are considered noise
-                         and do not trigger an "enabled" state.
-
-    `delta_roll` is passed through unscaled as `roll_vel` and doesn't count toward "enabled",
-    so a pure twist with no position change has enabled = False.
-    """
-
-    # Scale factors for delta movements
-    position_scale: float = 1.0
-    noise_threshold: float = 1e-3  # 1 mm threshold to filter out noise
-
-    def action(self, action: RobotAction) -> RobotAction:
-        # NOTE (maractingi): Action can be a dict from the teleop_devices or a tensor from the policy
-        # TODO (maractingi): changing this target_xyz naming convention from the teleop_devices
-        delta_x = action.pop("delta_x")
-        delta_y = action.pop("delta_y")
-        delta_z = action.pop("delta_z")
-        gripper = action.pop("gripper")
-
-        delta_roll = action.pop("delta_roll", 0.0)
-
-        # Determine if the teleoperator is actively providing input
-        # Consider enabled if any significant movement delta is detected
-        position_magnitude = (delta_x**2 + delta_y**2 + delta_z**2) ** 0.5
-        enabled = position_magnitude > self.noise_threshold
-
-        # Scale the deltas appropriately
-        scaled_delta_x = delta_x * self.position_scale
-        scaled_delta_y = delta_y * self.position_scale
-        scaled_delta_z = delta_z * self.position_scale
-
-        target_wx = 0.0
-        target_wy = 0.0
-        target_wz = 0.0
-
-        # Update action with robot target format
-        action = {
-            "enabled": enabled,
-            "target_x": scaled_delta_x,
-            "target_y": scaled_delta_y,
-            "target_z": scaled_delta_z,
-            "target_wx": target_wx,
-            "target_wy": target_wy,
-            "target_wz": target_wz,
-            "gripper_vel": float(gripper),
-            "roll_vel": delta_roll,
-        }
-
-        return action
+    def action(self, action):
+        roll = action.pop("delta_roll", 0.0)
+        robot_action = super().action(action)
+        robot_action["roll_vel"] = roll
+        return robot_action
 
     def transform_features(
         self, features: dict[PipelineFeatureType, dict[str, PolicyFeature]]
     ) -> dict[PipelineFeatureType, dict[str, PolicyFeature]]:
-        for axis in ["x", "y", "z"]:
-            features[PipelineFeatureType.ACTION].pop(f"delta_{axis}", None)
-
+        features = super().transform_features(features)
         features[PipelineFeatureType.ACTION].pop("delta_roll", None)
-        features[PipelineFeatureType.ACTION].pop("gripper", None)
-
-        for feat in [
-            "enabled",
-            "target_x",
-            "target_y",
-            "target_z",
-            "target_wx",
-            "target_wy",
-            "target_wz",
-            "gripper_vel",
-            "roll_vel"
-        ]:  
-            features[PipelineFeatureType.ACTION][f"{feat}"] = PolicyFeature(
-                type=FeatureType.ACTION, shape=(1,)
-            )
-
+        features[PipelineFeatureType.ACTION]["roll_vel"] = PolicyFeature(type=FeatureType.ACTION, shape=(1,))
         return features
 
 @ProcessorStepRegistry.register("inverse_kinematics_rl_step_roll")
@@ -258,8 +137,6 @@ class InverseKinematicsRLStep(ProcessorStep):
             [float(v) for k, v in observation.items() if isinstance(k, str) and k.endswith(".pos")],
             dtype=float,
         )
-        if q_raw is None:
-            raise ValueError("Joints observation is require for computing robot kinematics")
 
         if self.initial_guess_current_joints:  # Use current joints as initial guess
             self.q_curr = q_raw
@@ -338,21 +215,3 @@ class InverseKinematicsRLStep(ProcessorStep):
     def reset(self):
         """Resets the initial guess for the IK solver."""
         self.q_curr = None
-
-
-def make_roll_check(kin, margin=0.005):
-    """Returns allowed(q_new, q_prev) for the IK step's roll check.
-
-    A roll is refused if it brings the gripper closer than `margin` [m] to the upper arm, shoulder or
-    base and doesn't increase the distance; rolling away from contact is always allowed.
-    """
-
-    def min_distance(q):
-        kin.forward_kinematics(np.asarray(q, dtype=float))
-        return min(d.min_distance for d in kin.robot.distances())
-
-    def allowed(q_new, q_prev):
-        d_new = min_distance(q_new)
-        return d_new >= margin or d_new > min_distance(q_prev)
-
-    return allowed
