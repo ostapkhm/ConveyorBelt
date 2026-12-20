@@ -2,6 +2,7 @@
 /assets/
 /outputs/
 models/**/*.part
+**/data
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

@@ -17,6 +17,7 @@ Run from the repo root:
     uv run --no-sync experiments/hil-serl/run_env.py --config_path=experiments/hil-serl/configs/env_config.json
 """
 
+import json
 from pathlib import Path
 
 import gymnasium as gym
@@ -24,14 +25,18 @@ import numpy as np
 import pinocchio as pin
 
 import lerobot.rl.gym_manipulator as gm
+from lerobot.datasets import LeRobotDataset
 from lerobot.robots.so_follower.robot_kinematic_processor import EEReferenceAndDelta
 from lerobot.teleoperators.so_leader.config_so_leader import SOLeaderTeleopConfig
 from lerobot.robots.so_follower.robot_kinematic_processor import InverseKinematicsRLStep
 from lerobot.robots.so_follower.robot_kinematic_processor import EEBoundsAndSafety
+from lerobot.utils.constants import ACTION
 from lerobot.utils.robot_utils import precise_sleep
+from lerobot.model.kinematics import RobotKinematics
 
 from padding_roll_step import PaddingRollProcessorStep
 import delta_roll_steps as drs
+from tcp_state_step import TcpStateStep
 
 from conveyor.safety import workspace_bounds
 from conveyor.test_scene import build_model
@@ -51,7 +56,27 @@ MODEL = build_model()
 DEBUG = True
 SIM_VIEW = False
 LOG_PATH = Path(__file__).resolve().parent / "debug_ticks.jsonl"
-ROLL_STEP_DEG = 10.0  # roll per tick at droll = 1; shared by the leader step (encode) and the IK step (decode)
+ROLL_STEP_DEG = 7.0  # roll per tick at droll = 1; shared by the leader step (encode) and the IK step (decode)
+TRAIN_CONFIG_PATH = Path(__file__).resolve().parent / "configs" / "train_config.json"
+
+
+def tcp_velocity_limits(path=TRAIN_CONFIG_PATH):
+    """Velocity clip limits for TcpStateStep, from policy.dataset_stats["observation.state"] in the
+    train config, so the clip matches what the learner normalizes with. Values 6-8 are the linear
+    and 9-11 the angular velocities; each limit is the larger of |min| and |max|.
+    Returns {} (TcpStateStep's defaults apply) if the file or the 13-value stats are missing."""
+    try:
+        stats = json.loads(path.read_text())["policy"]["dataset_stats"]["observation.state"]
+        lo, hi = np.abs(np.asarray(stats["min"], float)), np.abs(np.asarray(stats["max"], float))
+        if lo.shape != (13,) or hi.shape != (13,):
+            raise ValueError(f"expected 13 values, got {lo.shape[0]} / {hi.shape[0]}")
+    except (OSError, KeyError, TypeError, ValueError) as e:
+        print(f"TCP velocity limits: TcpStateStep defaults ({path.name} unusable: {e!r})")
+        return {}
+    lim = np.maximum(lo, hi)
+    limits = {"max_lin_vel": tuple(lim[6:9].tolist()), "max_ang_vel": tuple(lim[9:12].tolist())}
+    print(f"TCP velocity limits from {path.name}: {limits}")
+    return limits
 
 _orig_make_processors = gm.make_processors
 _orig_make_teleoperator_from_config = gm.make_teleoperator_from_config
@@ -121,6 +146,19 @@ def add_collision_checks(kinematics):
     kinematics.solver.mask_dof("wrist_roll")
 
 
+class RollActionDataset(LeRobotDataset):
+    """gm.control_loop hard-codes a 3/4-D action feature for recording (since LeRobot #5584).
+
+    Record the 5-D roll layout declared by SOLeaderFollower.action_features instead, the same
+    names as the existing demos.
+    """
+
+    @classmethod
+    def create(cls, *args, features, **kwargs):
+        features = {**features, ACTION: SOLeaderFollower.action_features.fget(None)}
+        return super().create(*args, features=features, **kwargs)
+
+
 class Session:
     """State shared by the patched gym_manipulator functions.
 
@@ -140,6 +178,7 @@ class Session:
         gm.make_processors = self.make_processors
         gm.make_teleoperator_from_config = make_teleoperator_from_config
         gm.reset_follower_position = self.reset_follower_position
+        gm.LeRobotDataset = RollActionDataset
 
     def make_processors(self, env, teleop_device, cfg, device="cpu"):
         self.env, self.teleop = env, teleop_device
@@ -151,6 +190,15 @@ class Session:
         cfg.processor.inverse_kinematics.end_effector_bounds = workspace_bounds(MODEL)
         print("EE bounds from scene:", cfg.processor.inverse_kinematics.end_effector_bounds)
         env_proc, action_proc = _orig_make_processors(env, teleop_device, cfg, device)
+
+        # Changing observation space as in paper
+        ik = cfg.processor.inverse_kinematics
+        fk = RobotKinematics(urdf_path=ik.urdf_path, target_frame_name=ik.target_frame_name,
+                            joint_names=list(env.robot.bus.motors))
+        assert type(env_proc.steps[0]).__name__ == "VanillaObservationProcessorStep"
+        env_proc.steps.insert(1, TcpStateStep(kinematics=fk, dt=1.0 / cfg.fps, **tcp_velocity_limits()))
+        print("Env pipeline:", [type(s).__name__ for s in env_proc.steps])
+
 
         bounds = next(s for s in action_proc.steps if isinstance(s, EEBoundsAndSafety))
         bounds.raise_on_jump = False
