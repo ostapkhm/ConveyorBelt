@@ -1,3 +1,28 @@
+# Copyright 2025 The HuggingFace Inc. team. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Modified from LeRobot (https://github.com/huggingface/lerobot), commit f76a108b
+# (https://github.com/huggingface/lerobot/commit/f76a108b, unmerged branch), for ConveyorBelt:
+# terminal keys instead of pynput, follow ramp, configurable gains.
+
+"""SO leader arm used as the intervention device, plus the terminal keys that control episodes.
+
+SOLeaderFollower follows the follower arm with torque on while the policy acts, and goes limp
+for the human to take over when the space key starts an intervention. Its settings are in
+extended_config.SOLeaderFollowerConfig.
+"""
+
 import atexit
 import os
 import select
@@ -102,8 +127,6 @@ class SOLeaderFollower(SOLeader):
         # position is not equal to the leader one
         self._ramp_start = None
         self._ramp_t0 = None
-        self.RAMP_S = 1.5
-
 
     def _start_mimic(self) -> None:
         present = self.bus.sync_read("Present_Position")
@@ -119,9 +142,9 @@ class SOLeaderFollower(SOLeader):
         # Configure for leader-follower mode with lower gains
         # Lower gains allow manual intervention without injury risk
         for motor in self.bus.motors:
-            self.bus.write("P_Coefficient", motor, 16)
-            self.bus.write("I_Coefficient", motor, 0)
-            self.bus.write("D_Coefficient", motor, 16)
+            self.bus.write("P_Coefficient", motor, self.config.p_gain)
+            self.bus.write("I_Coefficient", motor, self.config.i_gain)
+            self.bus.write("D_Coefficient", motor, self.config.d_gain)
 
         self._start_mimic()
 
@@ -137,7 +160,7 @@ class SOLeaderFollower(SOLeader):
         return self._intervening
 
     def follow(self, follower_pos):
-        alpha = min(1.0, (time.perf_counter() - self._ramp_t0) / self.RAMP_S)
+        alpha = min(1.0, (time.perf_counter() - self._ramp_t0) / self.config.ramp_s)
         goal = {
             f"{m}.pos": (1 - alpha) * self._ramp_start[m] + alpha * follower_pos[f"{m}.pos"]
             for m in self.bus.motors

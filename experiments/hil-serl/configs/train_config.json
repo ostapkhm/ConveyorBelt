@@ -9,7 +9,7 @@
     "log_freq": 50,
     "save_checkpoint": true,
     "save_freq": 10000,
-    "trackio": {"enable": true, "project": "so101_fixed", "run_name": "pickplace_fixed_10fps_images"},
+    "trackio": {"enable": true, "project": "so101_fixed", "run_name": "pick_place_fixed"},
     "dataset": {
         "repo_id": "ostap-khm/hil-serl-pick_and_place_side",
         "use_imagenet_stats": false,
@@ -158,7 +158,7 @@
             }
         },
         "teleop": {
-            "type": "so101_leader",
+            "type": "so_leader_follower",
             "port": "/dev/so101_leader",
             "id": "my_arm",
             "use_degrees": true

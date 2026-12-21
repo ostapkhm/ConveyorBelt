@@ -28,7 +28,7 @@
             }
         },
         "teleop": {
-            "type": "so101_leader",
+            "type": "so_leader_follower",
             "port": "/dev/so101_leader",
             "id": "my_arm",
             "use_degrees": true

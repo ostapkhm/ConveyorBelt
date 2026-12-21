@@ -24,6 +24,7 @@ import numpy as np
 
 from lerobot.lerobot_types import TransitionKey
 from lerobot.teleoperators.utils import TeleopEvents as E
+from leader_follower_step import LeaderFollowerProcessorStep
 
 from conveyor import hardware
 
@@ -48,7 +49,7 @@ class SimView:
         self.base = model.body(base).id
         self.ws = model.geom("workspace").id
         self.site = model.site(ee_site).id
-        self.lf = next((s for s in self.steps if hasattr(s, "_offset")), None)  # LeaderFollowerProcessorStep
+        self.lf = next((s for s in self.steps if isinstance(s, LeaderFollowerProcessorStep)), None)
         self.keys = getattr(teleop, "keyboard_events", None)
         self.tick = {}
         self.n = 0

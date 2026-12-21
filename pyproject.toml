@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "imageio[ffmpeg]>=2.37.4",
-    "lerobot[hilserl,serial-motors]>=0.7.0",
+    "lerobot[hilserl,serial-motors,training]>=0.7.0",
     "matplotlib>=3.11.1",
     "mediapy>=1.2.7",
     "mujoco>=3.3, <3.9",
@@ -25,3 +25,5 @@ packages = ["src/conveyor"]
 [tool.uv]
 override-dependencies = ["opencv-python-headless; sys_platform == 'never'"]
 
+[tool.uv.sources]
+lerobot = { git = "https://github.com/ostapkhm/lerobot", rev = "e06bb8357" }

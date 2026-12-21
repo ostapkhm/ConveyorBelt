@@ -1,10 +1,10 @@
 """HIL-SERL gym_manipulator with ConveyorBelt additions, injected without editing LeRobot:
 
 1. EE bounds computed from the MuJoCo scene's workspace geom.
-2. SOLeaderFollower used for "so101_leader" teleop configs; LeaderFollowerProcessorStep inserted
+2. SOLeaderFollower used for "so_leader_follower" teleop configs; LeaderFollowerProcessorStep inserted
    after AddTeleopEventsAsInfoStep.
-3. 5-D action [dx, dy, dz, droll, gripper]: the policy action is padded with droll = 0, and the
-   delta / IK steps are swapped for the roll-aware versions in delta_roll_steps.
+3. 5-D action [dx, dy, dz, droll, gripper]: LeRobot's 4-value neutral action is padded with
+   droll = 0, and the delta / IK steps are swapped for the roll version in delta_roll_steps.
 4. IK: gripper self-collision avoidance, wrist roll set directly (masked in placo) and refused if
    it would collide.
 5. Reset moves the follower and the leader together over a share of reset_time_s, which is taken
@@ -18,7 +18,7 @@ Run from the repo root:
     uv run experiments/hil-serl/run_env.py --config_path=experiments/hil-serl/configs/env_config.json
 """
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 
 import gymnasium as gym
@@ -49,7 +49,13 @@ from tick_logger import TickLogger
 
 from padding_roll_step import PaddingRollProcessorStep
 import delta_roll_steps as drs
-from extended_observation_config import ExtendedObservationConfig, ExtendedEnvConfig
+from extended_config import (
+    ExtendedEnvConfig,
+    ExtendedObservationConfig,
+    ExtendedProcessorConfig,
+    ExtendedResetConfig,
+    SOLeaderFollowerConfig,
+)
 from robot_state_step import RobotStateStep
 from gripper_collision import add_collision_checks, make_roll_check
 
@@ -66,7 +72,6 @@ SIM_VIEW = False
 LOG_PATH = Path(__file__).resolve().parent / "debug_ticks.jsonl"
 TICKS_PER_REV = 4096  # STS3215 encoder resolution
 RESET_DT = 0.015  # one interpolation step of the reset motion
-ROLL_STEP_DEG = 7.0
 
 _orig_make_processors = gm.make_processors
 _orig_make_teleoperator_from_config = gm.make_teleoperator_from_config
@@ -76,6 +81,8 @@ _orig_reset_follower_position = gm.reset_follower_position
 def make_teleoperator_from_config(cfg):
     # Not cfg.type: so100_leader/so101_leader are aliases of one class and .type returns "so100_leader".
     if isinstance(cfg, SOLeaderTeleopConfig):
+        if not isinstance(cfg, SOLeaderFollowerConfig):
+            cfg = SOLeaderFollowerConfig(**{f.name: getattr(cfg, f.name) for f in fields(cfg)})
         return SOLeaderFollower(cfg)
     return _orig_make_teleoperator_from_config(cfg)
 
@@ -88,7 +95,8 @@ def insert_leader_follower_step(action_proc, teleop_device, env, cfg, use_grippe
     """Put LeaderFollowerProcessorStep right after AddTeleopEventsAsInfoStep."""
     steps = action_proc.steps
     ee_ref = next(s for s in steps if isinstance(s, EEReferenceAndDelta))
-    sizes = cfg.processor.inverse_kinematics.end_effector_step_sizes
+    ik = cfg.processor.inverse_kinematics
+    sizes = ik.end_effector_step_sizes
     step = LeaderFollowerProcessorStep(
         leader_device=teleop_device,
         motor_names=list(env.robot.bus.motors),
@@ -96,7 +104,9 @@ def insert_leader_follower_step(action_proc, teleop_device, env, cfg, use_grippe
         end_effector_step_sizes=np.array([sizes[k] for k in "xyz"], dtype=float),
         use_gripper=use_gripper,
         use_roll=True,
-        roll_step_deg=ROLL_STEP_DEG
+        roll_step_deg=ik.roll_step_deg,
+        grip_close_below=teleop_device.config.grip_close_below,
+        grip_open_above=teleop_device.config.grip_open_above,
     )
     i = next(i for i, s in enumerate(steps) if isinstance(s, AddTeleopEventsAsInfoStep))
     steps.insert(i + 1, step)
@@ -127,8 +137,8 @@ class Session:
     The bound methods keep those signatures and replace the gm functions in install().
     """
 
-    def __init__(self, reset_move_fraction: float = 0.45):
-        self.reset_move_fraction = reset_move_fraction  # share of reset_time_s spent moving
+    def __init__(self):
+        self.reset_move_fraction = ExtendedResetConfig.reset_move_fraction
         self.env = None
         self.teleop = None
         self.sim_view = None
@@ -142,24 +152,27 @@ class Session:
     def make_processors(self, env, teleop_device, cfg, device="cpu"):
         self.env, self.teleop = env, teleop_device
 
+        if not isinstance(cfg.processor, ExtendedProcessorConfig):
+            raise TypeError('the config needs "type": "gym_manipulator_extended" in its env section')
+
+        obs = cfg.processor.observation or ExtendedObservationConfig()
+        reset = cfg.processor.reset or ExtendedResetConfig()
+        ik = cfg.processor.inverse_kinematics
+
+        if ik.end_effector_bounds is None:
+            ik.end_effector_bounds = workspace_bounds(MODEL)
+
         # roll adds a 5th action: [dx, dy, dz, droll, gripper]
         env.action_space = gym.spaces.Box(
             low=np.array([-1, -1, -1, -1, 0]), high=np.array([1, 1, 1, 1, 2]), dtype=np.float32
         )
 
-        if cfg.processor.inverse_kinematics.end_effector_bounds is None:
-            cfg.processor.inverse_kinematics.end_effector_bounds = workspace_bounds(MODEL)
-
-        obs = cfg.processor.observation or ExtendedObservationConfig()
-        if not isinstance(obs, ExtendedObservationConfig):
-            raise TypeError('the config needs "type": "gym_manipulator_extended" in its env section')
         
         lerobot_obs = replace(obs, add_joint_velocity_to_observation=False, add_ee_pose_to_observation=False)
         lerobot_cfg = replace(cfg, processor=replace(cfg.processor, observation=lerobot_obs))
         env_proc, action_proc = _orig_make_processors(env, teleop_device, lerobot_cfg, device)
 
         # Own kinematics for the state: sharing the IK solver's would move its robot model
-        ik = cfg.processor.inverse_kinematics
         fk = RobotKinematics(urdf_path=ik.urdf_path, target_frame_name=ik.target_frame_name,
                             joint_names=list(env.robot.bus.motors))
 
@@ -181,7 +194,8 @@ class Session:
         bounds.raise_on_jump = False
 
         if cfg.processor.reset is not None:  # upstream make_robot_env doesn't pass it to RobotEnv
-            env.reset_time_s = cfg.processor.reset.reset_time_s
+            env.reset_time_s = reset.reset_time_s
+        self.reset_move_fraction = reset.reset_move_fraction
 
         use_gripper = cfg.processor.gripper.use_gripper if cfg.processor.gripper is not None else True
 
@@ -206,9 +220,10 @@ class Session:
         swap_step(action_proc, InverseKinematicsRLStep, drs.InverseKinematicsRLStep(
                 kinematics=kin, motor_names=list(env.robot.bus.motors),
                 initial_guess_current_joints=False, roll_joint="wrist_roll",
-                roll_allowed=make_roll_check(kin),
-                gripper_deg_per_unit=gripper_deg_per_unit,
-                roll_step_deg=ROLL_STEP_DEG))
+                roll_step_deg=ik.roll_step_deg,
+                roll_limits=tuple(ik.roll_limits_deg),
+                roll_allowed=make_roll_check(kin, margin=ik.roll_collision_margin_m),
+                gripper_deg_per_unit=gripper_deg_per_unit))
 
         if DEBUG:
             tick_logger = TickLogger(

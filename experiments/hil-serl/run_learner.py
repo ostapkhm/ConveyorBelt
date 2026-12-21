@@ -48,7 +48,7 @@ from lerobot.utils.constants import (
 )
 from tqdm import tqdm
 
-import extended_observation_config  # noqa: F401  (registers "gym_manipulator_extended")
+import extended_config  # noqa: F401  (registers "gym_manipulator_extended" and "so_leader_follower")
 
 
 def _is_image(key: str) -> bool:

@@ -17,6 +17,15 @@
 # Modified from LeRobot (https://github.com/huggingface/lerobot) for ConveyorBelt:
 # wrist roll added to the delta action steps and to InverseKinematicsRLStep.
 
+"""LeRobot's EE-delta action steps with wrist roll added: action [dx, dy, dz, droll, gripper].
+
+The two mapping steps carry droll through the pipeline (as delta_roll, then roll_vel), and
+InverseKinematicsRLStep sets the wrist roll directly from it, outside the IK solver, the same
+way LeRobot handles the gripper. With only 5 arm joints (as in SO-101) the IK can't
+reach an arbitrary tip orientation, but its wrist roll joint turns the gripper about its own axis,
+so one joint gives exactly this rotation which we can directly control.
+"""
+
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -98,11 +107,11 @@ class InverseKinematicsRLStep(ProcessorStep):
 
     kinematics: RobotKinematics
     motor_names: list[str]
+    roll_step_deg: float
     q_curr: np.ndarray | None = field(default=None, init=False, repr=False)
     initial_guess_current_joints: bool = True
 
     roll_joint: str | None = None
-    roll_step_deg: float = 10.0
     roll_limits: tuple[float, float] = (-160.0, 160.0)
     roll_allowed: Callable[[np.ndarray, np.ndarray], bool] | None = None
     gripper_deg_per_unit: float = 1.0

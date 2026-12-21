@@ -1,3 +1,11 @@
+"""Adds droll = 0 to LeRobot's 4-value "do nothing" action, so every action has 5 values.
+
+The action steps after this one expect [dx, dy, dz, droll, gripper] (see delta_roll_steps.py).
+The policy (4 continuous values + the discrete gripper) and the leader arm already give 5.
+Only LeRobot's gym_manipulator control loop, when nobody intervenes during recording, sends
+its built-in neutral action [0, 0, 0, gripper stay]; this step turns it into [0, 0, 0, 0, stay].
+"""
+
 from dataclasses import dataclass
 import torch
 
@@ -7,8 +15,8 @@ from lerobot.processor.pipeline import ProcessorStep, ProcessorStepRegistry
 @ProcessorStepRegistry.register("padding_roll_processor")
 @dataclass
 class PaddingRollProcessorStep(ProcessorStep):
-    """Pads a 4-D policy action [dx, dy, dz, gripper] (3-D without gripper) to the 5-D roll layout
-    with droll = 0. Teleop actions that already carry droll pass unchanged."""
+    """Inserts droll = 0 into an action that lacks it ([dx, dy, dz, gripper], or [dx, dy, dz]
+    without gripper). Actions that already carry droll pass unchanged."""
 
     use_gripper: bool = True
 

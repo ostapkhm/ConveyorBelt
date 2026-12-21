@@ -60,7 +60,7 @@ def make_square(x, y, w, h, img_w, img_h):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--camera", default="top", help="camera name in env.robot.cameras")
+    ap.add_argument("--camera", default="side", help="camera name in env.robot.cameras")
     ap.add_argument("--config", default=str(CONFIG))
     ap.add_argument("--square", action="store_true", help="force a square crop (no aspect distortion)")
     args = ap.parse_args()

@@ -1,3 +1,28 @@
+# Copyright 2025 The HuggingFace Inc. team. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Modified from LeRobot's LeaderFollowerProcessor, commit f76a108b
+# (https://github.com/huggingface/lerobot/commit/f76a108b, unmerged branch), for ConveyorBelt:
+# clutch offset at grab, IK solution as reference, gripper hysteresis, wrist roll.
+
+"""Turns the leader arm's motion during an intervention into the policy's action format.
+
+LeRobot records the leader's joint positions as the teleop action; the policy acts in EE deltas.
+LeaderFollowerProcessorStep converts the one into the other, so interventions are stored in the
+same action space as the policy's own actions.
+"""
+
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -32,16 +57,17 @@ class LeaderFollowerProcessorStep(ProcessorStep):
 
     Attributes:
         leader_device: Teleoperator with `follow(follower_pos: dict)` (mimic mode).
-        motor_names: Motor order, same as the follower bus (gripper last).
+        motor_names: Motor order, same as the follower bus.
         kinematics: FK solver for the arm (joint positions in degrees).
         end_effector_step_sizes: Max EE step per action in metres, shape (3,) for x, y, z.
         use_gripper: Append the discrete gripper class to the action.
         use_roll: Insert the wrist roll delta at index 3 (5-D action [dx, dy, dz, droll, gripper]).
         roll_joint: Name of the wrist roll joint in `motor_names`.
-        gripper_joint: Name of the gripper in `motor_names` (taken from the follower, not the IK).
+        gripper_joint: Name of the gripper in `motor_names`. Its leader value gives the gripper
+            command; in the IK reference it is replaced by the follower's measured value.
         roll_step_deg: Roll per tick at droll = 1; must match the IK step's `roll_step_deg`.
-        grip_close_below: Leader gripper (0-100) below this -> close.
-        grip_open_above: Leader gripper (0-100) above this -> open.
+        grip_close_below: Leader gripper (0-100) below this -> command follower to close.
+        grip_open_above: Leader gripper (0-100) above this -> command follower to open.
 
     Clutch: on the first intervening tick the EE mismatch between the arms (leader tracking
     error, calibration, sag) is stored as `_offset` and subtracted afterwards, so the
@@ -59,11 +85,11 @@ class LeaderFollowerProcessorStep(ProcessorStep):
     motor_names: list[str]
     kinematics: "RobotKinematics"
     end_effector_step_sizes: np.ndarray
+    roll_step_deg: float
     use_gripper: bool = True
     use_roll: bool = False
     roll_joint: str = "wrist_roll"
     gripper_joint: str = "gripper"
-    roll_step_deg: float = 10.0
     grip_close_below: float = 8.0
     grip_open_above: float = 25.0
     _offset: np.ndarray | None = field(default=None, init=False, repr=False)  # follower_ee - leader_ee at grab
@@ -75,6 +101,8 @@ class LeaderFollowerProcessorStep(ProcessorStep):
     def __post_init__(self):
         if not self.grip_close_below < self.grip_open_above:
             raise ValueError("grip_close_below must be smaller than grip_open_above")
+        if self.use_gripper and self.gripper_joint not in self.motor_names:
+            raise ValueError(f"gripper_joint {self.gripper_joint!r} is not in motor_names {self.motor_names}")
 
     def _joints(self, pos: dict[str, float]) -> np.ndarray:
         return np.array([pos[f"{m}.pos"] for m in self.motor_names], dtype=float)
@@ -139,7 +167,7 @@ class LeaderFollowerProcessorStep(ProcessorStep):
         if not self.use_gripper:
             return ee_delta_normalized.astype(np.float32)
 
-        gripper_action = self.gripper_class(leader[-1])
+        gripper_action = self.gripper_class(leader[self.motor_names.index(self.gripper_joint)])
         return np.append(ee_delta_normalized, gripper_action).astype(np.float32)
 
     def gripper_class(self, leader_gripper: float) -> int:
